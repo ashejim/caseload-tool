@@ -14398,6 +14398,12 @@ class App:
                 return
         if dry:
             tg = tg[:10]
+        if known:
+            # Learners with a stored course version first: the first batch can
+            # then always open the student-portal page the import reads
+            # through (a learner who left the course has no version).
+            tg.sort(key=lambda t: not (known.get(str(t[1]).lstrip("0"))
+                                       or {}).get("cv"))
         from collections import Counter
         self._cabg = {"course": course, "targets": tg, "i": 0, "dry": dry,
                       "known": known,

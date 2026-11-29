@@ -106,6 +106,7 @@ branding images/
 # notes.yaml name + its backups are ignored too.
 scenarios.yaml
 scenarios.yaml.bak
+scenarios.yaml.bak-*
 scenarios-*.yaml
 notes.yaml
 notes.yaml.bak*

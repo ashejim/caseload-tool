@@ -3390,29 +3390,49 @@ class BrowserWorker:
                 continue
         return None, None
 
-    def _open_portal_course_page(self, ctx, course: str, target) -> None:
+    def _open_portal_course_page(self, ctx, course: str, targets,
+                                 known: Optional[dict] = None) -> None:
         """Open the student-portal course page for one learner in a
         background tab (my.wgu.edu/courses/course/<course version>/for/
         <pidm>, the page Learner360's course link opens) and wait up to 30 s
         for its calls to the assessment gateways — so the import has a
-        signed-in portal page without the user opening one. Best-effort."""
+        signed-in portal page without the user opening one. Best-effort.
+
+        ``targets`` = one target or a list: the first learner with a course
+        version is used (a roster/stored version first, then up to 8
+        degree-plan lookups) — a learner who left the course has none."""
         from src import learner360 as l3
         try:
-            w, pidm = target[0], target[2]
-            cv_override = str(target[3]) if len(target) > 3 else ""
+            if targets and not isinstance(targets[0], (list, tuple)):
+                targets = [targets]
             sess = self._l360_session(ctx, surface=False, reuse=True)
-            if isinstance(sess, dict) or not pidm:
+            if isinstance(sess, dict):
                 return
             lpage, lheaders, _u, _s = sess
-            if cv_override:
-                # Roster passer: course version came from the caseload roster,
-                # so open the portal page without the GUID-based plan lookup.
-                cv = cv_override
-            else:
-                v1 = l3.api(lpage, lheaders, "GET", l3.PLAN_V1_PATH + w)
-                cv = l3.course_version_from_plan(v1.get("json"), course) \
+            cv = pidm = ""
+            for t in targets or []:
+                k = (known or {}).get(str(t[1]).lstrip("0")) or {}
+                c = (str(t[3]) if len(t) > 3 else "") or k.get("cv") or ""
+                if c and t[2]:
+                    cv, pidm = c, t[2]
+                    break
+            looked = 0
+            for t in (targets or []) if not cv else []:
+                if not (t[0] and t[2]):
+                    continue
+                if looked >= 8:
+                    break
+                looked += 1
+                v1 = l3.api(lpage, lheaders, "GET", l3.PLAN_V1_PATH + t[0])
+                c = l3.course_version_from_plan(v1.get("json"), course) \
                     if v1.get("status") == 200 else ""
+                if c:
+                    cv, pidm = c, t[2]
+                    break
             if not cv:
+                self.on_status("  [portal] no learner in this batch has a "
+                               f"current {course} course version to open a "
+                               "course page with.")
                 return
             self.on_status("  [portal] opening a course page for the "
                            "assessment import…")
@@ -3533,7 +3553,7 @@ class BrowserWorker:
         self._ctx_for_portal = ctx
         if (self._portal_route(ai, ctx)[0] is None
                 or self._portal_route(lx, ctx)[0] is None) and targets:
-            self._open_portal_course_page(ctx, course, targets[0])
+            self._open_portal_course_page(ctx, course, targets, known=known)
         if self._portal_route(ai, ctx)[0] is None or \
                 self._portal_route(lx, ctx)[0] is None:
             seen = sorted((getattr(self, "_assess_auth", {}) or {}))

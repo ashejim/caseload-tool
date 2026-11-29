@@ -130,6 +130,40 @@ def test_stale_course_version_refetches_plan():
     assert res["by_student"]["111"]["assessments"]["oa"]["attempts"]
 
 
+def test_portal_opener_skips_learners_without_a_course_version():
+    from src.browser_worker import BrowserWorker
+    opened, status = [], []
+
+    class Pg:
+        def goto(self, url, **k):
+            opened.append(url)
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    class Ctx:
+        def new_page(self):
+            return Pg()
+
+    w = FakeWorker({})
+    w.on_status = status.append
+    w._assess_auth = {h: {"ts": 1} for h in l3.ASSESS_HOSTS}
+    opener = BrowserWorker._open_portal_course_page.__get__(w)
+    # First learner left the course (no stored version, plan has no C949);
+    # the second has a stored version → used without a plan lookup.
+    real = l3.api
+    l3.api = lambda *a, **k: {"status": 200, "json": {"termCourses": []}}
+    try:
+        opener(Ctx(), "C949", [("w1", "111", "P1"), ("w2", "222", "P2")],
+               known={"222": {"cv": "CV2"}})
+        assert opened == ["https://my.wgu.edu/courses/course/CV2/for/P2"]
+        opened.clear()
+        opener(Ctx(), "C949", [("w1", "111", "P1")], known={})
+        assert opened == [] and "no learner" in status[-1]
+    finally:
+        l3.api = real
+
+
 def test_persist_keeps_stored_parts_and_known_reads_them():
     fd, path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
