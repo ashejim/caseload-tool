@@ -3654,6 +3654,8 @@ class BrowserWorker:
             elif codes:
                 for code in dict.fromkeys(codes):
                     p = self._portal_get(lx, ca.preA_url(pidm, code))
+                    if p.get("status") not in (200, 404):
+                        sig_ok = False  # transient failure → re-ask next run
                     if p.get("status") == 200 and p.get("json"):
                         atts, items = ca.parse_preA_report(p.get("json"))
                         if atts:
@@ -3668,6 +3670,10 @@ class BrowserWorker:
                     and old.get("oa") == sig["oa"]:
                 rec["keep_coaching"] = True
                 counts["coaching_unchanged"] += 1
+            elif oa.get("attempts") and oa.get("id") and not sig["oa"]:
+                # Attempts scheduled / awaiting approval but none resulted:
+                # there's no coaching report yet (the portal 404s).
+                counts["coaching_none_yet"] += 1
             elif oa.get("attempts") and oa.get("id"):
                 c = self._portal_get(lx, ca.coaching_url(pidm, oa["id"], cv))
                 if c.get("status") == 200:
@@ -3675,7 +3681,9 @@ class BrowserWorker:
                     counts["coaching"] += 1
                 else:
                     counts[f"coaching:{c.get('status')}"] += 1
-                    sig_ok = False      # retry the coaching next run
+                    # 404 = no report (a definitive answer); anything else
+                    # (sign-in, server error) → retry the coaching next run.
+                    sig_ok = c.get("status") == 404
             if sig_ok:
                 # A string, not a dict: readers of assessments_json skip
                 # non-dict entries (like the approval check's _checked_at).

@@ -113,6 +113,26 @@ def test_worker_skips_unchanged_and_fetches_changed():
     assert cnt["plan_reused"] == 3 and cnt["coaching_unchanged"] == 1
 
 
+def test_no_coaching_call_before_a_result_and_404_is_final():
+    w = FakeWorker({"P1": _feed([REQ2]), "P2": _feed([FAIL1]), "P3": _feed([FAIL1])})
+    orig = w._portal_get
+
+    def pg(host, url):
+        if "coachingreport" in url:
+            w.calls.append(url)
+            return {"status": 404 if "/P2/" in url else 500, "json": None}
+        return orig(host, url)
+    w._portal_get = pg
+    res = _run(w, [("w1", "111", "P1"), ("w2", "222", "P2"), ("w3", "333", "P3")],
+               known=None)
+    by = res["by_student"]
+    assert not any("coachingreport" in c and "/P1/" in c for c in w.calls)
+    assert res["counts"]["coaching_none_yet"] == 1
+    assert "_sig" in by["111"]["assessments"]      # checked: nothing to fetch
+    assert "_sig" in by["222"]["assessments"]      # 404 = no report, final
+    assert "_sig" not in by["333"]["assessments"]  # 500 → re-ask next run
+
+
 def test_stale_course_version_refetches_plan():
     w = FakeWorker({"P1": {"assessment": []}})
     w.feeds_by_cv = None
