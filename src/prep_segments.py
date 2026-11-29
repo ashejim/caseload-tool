@@ -109,6 +109,48 @@ def segment(course: str, a: Optional[dict], *,
     return rules["bands"][-1][1]
 
 
+# Suggested answer to an OA approval request, per segment (from GUIDANCE /
+# the prep plan). A suggestion for the CI, not a rule: "Approve", "Check
+# first" (close — clear a short readiness check, then approve), "Hold" (study
+# first), "Escalate" (attempts 5–6 need special permission) or "Import data".
+APPROVAL = {
+    "1A": ("Approve", "strong first pre-A"),
+    "OA fail near": ("Approve", "last OA within 7 of the cut — retake soon"),
+    "1A unverified": ("Check first", "high pre-A not yet confirmed — timed "
+                      "recursion + Big-O check"),
+    "1B": ("Check first", "passed the first pre-A narrowly"),
+    "2A": ("Check first", "near miss on the first pre-A"),
+    "Heading to 4th": ("Check first", "last routine attempt — one-to-one + "
+                       "readiness check"),
+    "2B": ("Hold", "first pre-A well below the cut — focused study first"),
+    "2C": ("Hold", "prerequisite gaps — don't approve until a readiness "
+           "check is cleared"),
+    "OA fail far": ("Hold", "last OA 8+ below the cut — study first"),
+    "No pre-A yet": ("Hold", "no pre-assessment yet — take it first"),
+    "Attempt 4 fail": ("Escalate", "attempts 5–6 need special permission"),
+    "Pre-A taken (score unknown)": ("Import data", "pre-A report not imported"),
+    "OA fail (score unknown)": ("Import data", "OA score not imported"),
+}
+
+
+def approval_pending(a: Optional[dict]) -> bool:
+    """True when an OA attempt is waiting on approval (assess_summary sets
+    oa.approval to the request status)."""
+    return bool(((a or {}).get("oa") or {}).get("approval"))
+
+
+def approval_suggestion(course: str, a: Optional[dict], *,
+                        days_since_first_pre: Optional[int] = None) -> tuple:
+    """(verdict, reason) for an OA approval request — see APPROVAL. ("", "")
+    for courses without rules or a passed / unplaced student."""
+    seg = segment(course, a, days_since_first_pre=days_since_first_pre)
+    return APPROVAL.get(seg, ("", ""))
+
+
+_APPROVAL_LEVEL = {"Approve": "ok", "Check first": "mid", "Hold": "bad",
+                   "Escalate": "bad", "Import data": "note"}
+
+
 # Display level per segment (ok / mid / bad / "") for the readiness block.
 _LEVEL = {"Passed": "ok", "1A": "ok", "1A unverified": "mid", "1B": "mid",
           "2A": "mid", "2B": "bad", "2C": "bad", "OA fail near": "mid",
@@ -128,6 +170,11 @@ def readiness_lines(course: str, a: Optional[dict], topics: Optional[dict] = Non
     cut = a.get("cut") or rules["cut"]
     seg = segment(course, a, days_since_first_pre=days_since_first_pre)
     out = []
+    if approval_pending(a):
+        v, why = APPROVAL.get(seg, ("", ""))
+        out.append(("OA approval requested" + (f" — suggestion: {v} ({why})"
+                                               if v else ""),
+                    _APPROVAL_LEVEL.get(v, "mid")))
     if seg:
         out.append((f"Readiness: {seg}", _LEVEL.get(seg, "")))
         if GUIDANCE.get(seg):

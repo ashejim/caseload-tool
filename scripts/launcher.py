@@ -20349,7 +20349,9 @@ class App:
           PreASittings — pre-assessments taken
           OAUsed / OALastScore — OA attempts used, latest score
           OAPassed — Yes / No
-          OAApprovalRequested — Yes when an attempt waits on approval."""
+          OAApprovalRequested — Yes when an attempt waits on approval
+          ApprovalSuggestion — while one does: Approve / Check first / Hold /
+            Escalate + why (src/prep_segments, rule courses)."""
         a = a or {}
         pre, oa = a.get("pre") or {}, a.get("oa") or {}
         sits = oa.get("sittings") or []
@@ -20395,6 +20397,11 @@ class App:
         r["PreABigOPct"] = blank(topics.get(_kt.get("big_o", "-")))
         r["PrepSegment"] = prep_segments.segment(
             course, a or None, days_since_first_pre=_d)
+        # Suggested answer while an OA approval request is open.
+        _v, _why = (prep_segments.approval_suggestion(
+            course, a or None, days_since_first_pre=_d)
+            if prep_segments.approval_pending(a) else ("", ""))
+        r["ApprovalSuggestion"] = f"{_v} — {_why}" if _v else ""
 
     @staticmethod
     def _apply_plan_columns(r: dict, plan, course: str) -> None:

@@ -1,8 +1,11 @@
 """Merge a "starter" YAML (actions + an action group + a success path) into
 your scenarios.yaml — e.g. the C949 starter (docs_private/c949_starter.yaml).
+A starter's `views:` (saved caseload views: name, visible columns, filters)
+go into settings.json.
 
-Only ADDS: actions whose name already exists, and a success path for a course
-that already has one, are left untouched (reported). Run with CaseloadNotes
+Only ADDS: actions whose name already exists, a success path for a course
+that already has one, and views whose name exists are left untouched
+(reported). Run with CaseloadNotes
 CLOSED — it refuses while the app holds its single-instance lock, so the app
 can't overwrite the merge on its next save. scenarios.yaml is backed up first.
 
@@ -80,6 +83,28 @@ def merge(doc: dict, starter: dict) -> list:
     return log
 
 
+def merge_views(existing: list, starter: dict) -> tuple:
+    """Add the starter's saved views to ``existing`` (settings.caseload_views
+    list) by name; → (views, log lines)."""
+    views = list(existing or [])
+    have = {v.get("name") for v in views if isinstance(v, dict)}
+    log, n = [], 0
+    for v in starter.get("views") or []:
+        if not (isinstance(v, dict) and v.get("name")):
+            continue
+        if v["name"] in have:
+            log.append(f"  kept existing view: {v['name']}")
+            continue
+        views.append({"name": v["name"], "visible": list(v.get("visible") or []),
+                      "hidden": list(v.get("hidden") or []),
+                      "filters": list(v.get("filters") or [])})
+        have.add(v["name"])
+        n += 1
+    if starter.get("views"):
+        log.append(f"  views added: {n}")
+    return views, log
+
+
 def main(argv) -> int:
     if len(argv) < 2:
         print(__doc__)
@@ -91,14 +116,29 @@ def main(argv) -> int:
     from src.config import SCENARIOS_YAML
     target = Path(SCENARIOS_YAML)
     starter = yaml.safe_load(starter_path.read_text(encoding="utf-8")) or {}
-    doc = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
-    backup = target.with_name(f"{target.name}.bak-{datetime.now():%Y%m%d-%H%M%S}")
-    shutil.copy2(target, backup)
-    log = merge(doc, starter)
-    target.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
-                      encoding="utf-8")
-    print(f"Merged {starter_path.name} into {target.name} (backup: {backup.name})")
-    print("\n".join(log))
+    if any(starter.get(k) for k in ("scenarios", "group", "success_path")):
+        doc = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+        backup = target.with_name(
+            f"{target.name}.bak-{datetime.now():%Y%m%d-%H%M%S}")
+        shutil.copy2(target, backup)
+        log = merge(doc, starter)
+        target.write_text(yaml.safe_dump(doc, sort_keys=False,
+                                         allow_unicode=True), encoding="utf-8")
+        print(f"Merged {starter_path.name} into {target.name} "
+              f"(backup: {backup.name})")
+        print("\n".join(log))
+    if starter.get("views"):
+        import json
+        from src.config import load_settings, save_settings
+        st = load_settings()
+        try:
+            cur = json.loads(st.caseload_views or "[]")
+        except ValueError:
+            cur = []
+        views, vlog = merge_views(cur if isinstance(cur, list) else [], starter)
+        st.caseload_views = json.dumps(views)
+        save_settings(st)
+        print("\n".join(vlog))
     return 0
 
 

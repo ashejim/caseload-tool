@@ -129,6 +129,9 @@ DISPLAY_TO_CSV: dict[str, str] = {
     # OA prep segment (src/prep_segments: C949 prep plan) — 1A / 1B / 2A–2C /
     # OA fail near|far / Heading to 4th / Passed …; blank for other courses.
     "Prep Segment": "PrepSegment",
+    # While an OA approval request is open: the suggested answer from the
+    # prep segment (Approve / Check first / Hold / Escalate) + why.
+    "Approval Suggestion": "ApprovalSuggestion",
     # What to study (src/study_plan, from the FIRST pre-A sitting's misses +
     # the course's local study map): top topics with concepts, and their
     # main zyBook sections. Also the {{study_focus}} / {{study_reading}}

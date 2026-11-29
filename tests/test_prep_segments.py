@@ -85,6 +85,81 @@ def test_first_sitting_topic_pct():
         os.remove(path)
 
 
+def test_approval_suggestion_and_columns():
+    req = S(82)
+    req["oa"]["approval"] = "Student Requested Approval"
+    assert ps.approval_pending(req) and not ps.approval_pending(S(82))
+    assert ps.approval_suggestion("C949", req, days_since_first_pre=5)[0] == "Approve"
+    assert ps.approval_suggestion("C949", S(70))[0] == "Check first"
+    assert ps.approval_suggestion("C949", S(40))[0] == "Hold"
+    assert ps.approval_suggestion("C949", S(80, oa_sits=[68]))[0] == "Approve"
+    assert ps.approval_suggestion("C949", S(80, oa_sits=[60]))[0] == "Hold"
+    assert ps.approval_suggestion("C949", S(80, oa_sits=[60, 65, 70, 72]))[0] == "Escalate"
+    assert ps.approval_suggestion("C949", S(80, oa_sits=[60], passed=True)) == ("", "")
+    assert ps.approval_suggestion("C769", S(80)) == ("", "")
+    # Every placed, unpassed segment has a suggestion.
+    for g in ps.GUIDANCE:
+        assert g == "Passed" or ps.APPROVAL.get(g), g
+    lines = ps.readiness_lines("C949", req, days_since_first_pre=5)
+    assert lines[0][0].startswith("OA approval requested — suggestion: Approve")
+    assert not ps.readiness_lines("C949", S(82))[0][0].startswith("OA approval")
+    spec = importlib.util.spec_from_file_location(
+        "launcher_ps_appr", os.path.join(ROOT, "scripts", "launcher.py"))
+    L = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(L)
+    r, q = {}, {}
+    L.App._apply_assess_columns(r, req, course="C949")
+    L.App._apply_assess_columns(q, S(82), course="C949")
+    assert r["ApprovalSuggestion"].startswith("Approve — ") and q["ApprovalSuggestion"] == ""
+
+
+def test_c949_views_filter_the_right_rows():
+    # The local starter views (docs_private/c949_views.yaml) against the real
+    # filter engine. Skipped where the private file isn't present.
+    import yaml
+    from src import caseload_csv, caseload_filter as cf
+    p = os.path.join(ROOT, "docs_private", "c949_views.yaml")
+    if not os.path.exists(p):
+        return
+    views = {v["name"]: v for v in yaml.safe_load(open(p, encoding="utf-8"))["views"]}
+    base = {"Name": "", "CourseCode": "C949", "OAApprovalRequested": "",
+            "DaysSinceFirstPreA": "", "OANextScheduled": "", "OAPassed": "",
+            "PrepSegment": "", "ApprovalSuggestion": ""}
+    rows = [dict(base, Name="pending", OAApprovalRequested="Yes"),
+            dict(base, Name="stalled", DaysSinceFirstPreA=20),
+            dict(base, Name="booked", DaysSinceFirstPreA=20, OANextScheduled="2026-12-02"),
+            dict(base, Name="recent", DaysSinceFirstPreA=3),
+            dict(base, Name="passed", DaysSinceFirstPreA=40, OAPassed="Yes"),
+            dict(base, Name="other", CourseCode="C769", OAApprovalRequested="Yes")]
+    hdr = list(base)
+
+    def names(view):
+        fl = [cf.resolve_filter_columns(f, hdr) for f in views[view]["filters"]]
+        return [r["Name"] for r in cf.apply_filters(fl, rows)]
+    assert names("C949 · approval pending") == ["pending"]
+    assert names("C949 · stall risk") == ["stalled"]
+    assert len(names("C949 · by segment")) == 5
+    known = set(caseload_csv.DISPLAY_TO_CSV.values())
+    for v in views.values():
+        for c in v["visible"]:
+            assert c in known, c
+        for f in v["filters"]:
+            assert f["column"] in caseload_csv.DISPLAY_TO_CSV, f
+
+
+def test_merge_views_adds_by_name_only():
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import merge_starter as m
+    views, log = m.merge_views([{"name": "mine", "visible": ["Name"]}],
+                               {"views": [{"name": "mine", "visible": ["X"]},
+                                          {"name": "C949 · new", "visible": ["Name"],
+                                           "filters": [{"column": "Course Code",
+                                                        "op": "is", "value": "C949"}]}]})
+    assert [v["name"] for v in views] == ["mine", "C949 · new"]
+    assert views[0]["visible"] == ["Name"]                 # existing untouched
+    assert "kept existing view: mine" in log[0] and log[-1] == "  views added: 1"
+
+
 def test_c949_caseload_columns():
     spec = importlib.util.spec_from_file_location(
         "launcher_ps_test", os.path.join(ROOT, "scripts", "launcher.py"))
