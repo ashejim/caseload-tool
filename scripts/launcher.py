@@ -7987,7 +7987,7 @@ class CaseloadPanel:
             def show(tab):
                 for w in body.winfo_children():
                     w.destroy()
-                self._qv_assess_body(body, tab, a or {}, f, row, course)
+                self._qv_assess_body(body, tab, a or {}, f, row, course, sid=sid)
             if len(tabs) > 1:
                 seg = ctk.CTkSegmentedButton(holder, values=tabs, command=show,
                                              height=24)
@@ -8021,7 +8021,11 @@ class CaseloadPanel:
         render(sel_course)
         return r + 1
 
-    def _qv_assess_body(self, body, tab: str, a: dict, f: dict, row, course):
+    _READINESS_COLORS = {"ok": ("#135c32", "#7ddc9d"), "mid": ("#8a5a00", "#f0c060"),
+                         "bad": ("#a12020", "#ff8a8a"), "note": ("gray40", "gray65")}
+
+    def _qv_assess_body(self, body, tab: str, a: dict, f: dict, row, course,
+                        sid: str = ""):
         """One tab of the Assessments box (see _qv_assessments)."""
         from src import assess_summary
         k = 0
@@ -8046,6 +8050,23 @@ class CaseloadPanel:
             if tab == "Tasks":
                 return
         if tab == "Summary":
+            # Readiness block (rule courses, e.g. C949): prep segment +
+            # guidance + the best evidence available (src/prep_segments).
+            from src import prep_segments
+            _rules = prep_segments.rules_for(course)
+            if _rules and a:
+                _topics = None
+                try:
+                    _topics = history.prea_first_topic_pct(
+                        course, list((_rules.get("key_topics") or {}).values()),
+                        [sid]).get(str(sid).lstrip("0")) if sid else None
+                except Exception:
+                    pass
+                _fd = ((pre.get("first") or {}).get("date") or "")
+                for _t, _lvl in prep_segments.readiness_lines(
+                        course, a, _topics,
+                        days_since_first_pre=days_since(_fd) if _fd else None):
+                    add(_t, color=self._READINESS_COLORS.get(_lvl))
             if f["oa"]:
                 add("OA: " + ("passed" if oa.get("passed") else
                               f"{oa.get('used', 0)} of {oa.get('max', 4)} used"))
@@ -8067,7 +8088,7 @@ class CaseloadPanel:
                     f"{pct(pre.get('first_pct'))} · last {pct(pre.get('last_pct'))}"
                     + (f" · {pre['since_last_oa']} since last OA"
                        if pre.get("since_last_oa") else "")
-                    + "   (not a readiness signal)")
+                    + "   (only the first sitting measures readiness)")
             if f["oa"] or f["pre"]:
                 gr = assess_summary.grid(a)
                 if gr["cols"]:
@@ -10838,6 +10859,14 @@ class App:
                     ex["uuid_map"].update(ax["uuid_map"])
                     ex["assess"], ex["cohort"] = ax["assess"], ax["cohort"]
                     ex["types"] = ax.get("types") or {}
+                    # First-sitting key-topic % (C949 recursion / Big-O) for
+                    # the panel's readiness block.
+                    from src import prep_segments as _ps
+                    _all = [r.get("StudentID") for r in rows] + list(ax["cohort"])
+                    ex["prea_topics"] = {
+                        _c: history.prea_first_topic_pct(
+                            _c, list((_r.get("key_topics") or {}).values()), _all)
+                        for _c, _r in _ps.COURSE_RULES.items()}
                     # Caseload-browser fields for the panel's ⚙ Fields picker
                     # (stays app-side; only chosen values go to the page).
                     import json as _json

@@ -453,11 +453,24 @@ def build_snapshot(rows: list, step_cols: Optional[dict] = None,
     # and entries for COURSE-COHORT students (e.g. C949 on my team, not my
     # caseload) so their Learner360 page gets a panel too.
     assess = ex.get("assess") or {}
+    from src import prep_segments
+    from src.dates import days_since
+    topic_map = ex.get("prea_topics") or {}
+
+    def _readiness(sid, course, a):
+        if not prep_segments.rules_for(course):
+            return []
+        fd = ((a.get("pre") or {}).get("first") or {}).get("date") or ""
+        return prep_segments.readiness_lines(
+            course, a, (topic_map.get(course) or {}).get(sid),
+            days_since_first_pre=days_since(fd) if fd else None)
+
     for sid, ents in out.items():
         for e in ents:
             a = (assess.get(sid) or {}).get(e["course"])
             if a:
                 e["assess"] = a
+                e["readiness"] = _readiness(sid, e["course"], a)
     for sid, cl in (ex.get("cohort") or {}).items():
         have = {e["course"] for e in out.get(sid, [])}
         for c in cl:
@@ -473,6 +486,7 @@ def build_snapshot(rows: list, step_cols: Optional[dict] = None,
             a = (assess.get(sid) or {}).get(c["course"])
             if a:
                 e["assess"] = a
+                e["readiness"] = _readiness(sid, c["course"], a)
             out.setdefault(sid, []).append(e)
     # Extra list columns: only non-empty values travel to the page.
     cat = list_catalog(rows, extras)

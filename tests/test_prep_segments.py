@@ -124,6 +124,39 @@ def test_segment_steps_report_not_now():
     assert res[0]["gated"] and res[0]["gate_text"] == "Prep Segment is 1A"
 
 
+def test_readiness_lines_best_evidence():
+    R = ps.readiness_lines
+    # Inflated pre-A: 100% first sitting, OA 67 then 70 → OA outweighs it.
+    a = S(100, oa_sits=[67, 70])
+    a["attempts"] = [{"n": 2, "comps": [{"title": "Data Structure Impact", "pct": 53},
+                                        {"title": "Applies Algorithms", "pct": 80}]}]
+    lines = R("C949", a, {"20700229": 100, "35400256": 100}, days_since_first_pre=22)
+    txt = [t for t, _ in lines]
+    assert txt[0] == "Readiness: OA fail near"
+    assert any("last OA 70 (4 below the cut of 74)" in t and "looks inflated" in t for t in txt)
+    assert any("Data Structure Impact (53%)" in t for t in txt)
+    topic = [(t, l) for t, l in lines if t.startswith("First pre-A sitting")][0]
+    assert topic[1] == "note" and "treat with caution" in topic[0]
+    # No OA yet, first sitting below the cut → strongest warning sign.
+    low = R("C949", S(62), {"20700229": 40, "35400256": 55})
+    assert any("below the cut: the strongest" in t and l == "bad" for t, l in low)
+    assert [l for t, l in low if t.startswith("First pre-A sitting")] == ["bad"]
+    # Retake-only pass is flagged.
+    rp = S(60); rp["pre"]["retake_pass"] = True
+    assert any("only on a retake" in t for t, _ in R("C949", rp))
+    assert R("C769", S(80)) == [] and R("C949", None) == []
+
+
+def test_snapshot_carries_readiness():
+    from src import l360_overlay
+    rows = [{"StudentID": "000111", "Name": "A", "CourseCode": "C949"}]
+    ex = {"assess": {"111": {"C949": S(100, oa_sits=[67, 70])}},
+          "prea_topics": {"C949": {"111": {"20700229": 100, "35400256": 100}}}}
+    e = l360_overlay.build_snapshot(rows, {}, version=1, extras=ex)["students"]["111"][0]
+    assert e["readiness"][0][0] == "Readiness: OA fail near"
+    assert any("looks inflated" in t for t, _ in e["readiness"])
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

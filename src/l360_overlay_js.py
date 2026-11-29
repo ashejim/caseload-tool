@@ -943,8 +943,11 @@ _OVERLAY_JS = r"""
   }
 
   // ---- Assessments box (src/assess_summary): PA tasks, OA, pre-A -------
-  const PRE_TIP = 'Pre-assessment scores did not predict OA scores in the C949 '
-    + 'analysis (students can retake it and learn the items) — not a readiness signal.';
+  const PRE_TIP = 'Only the FIRST pre-assessment sitting measures readiness (retakes '
+    + 'repeat the same items). Below the cut it is a strong warning sign; above it, it '
+    + 'stops sorting readiness. Once there are OA attempts, the OA score outweighs it.';
+  const RD_STYLE = { ok: 'color:#135c32', mid: 'color:#8a5a00', bad: 'color:#a12020',
+                     note: 'color:#5b6b7f;font-size:11.5px' };
   const tabSel = {};                       // "sid|course" -> selected tab
   const rateCls = r => r === 'Competent' || r === 'Exemplary' ? 'g-ok'
     : (r === 'Unsatisfactory' ? 'g-bad' : (r ? 'g-mid' : ''));
@@ -1038,6 +1041,9 @@ _OVERLAY_JS = r"""
       h += `<div class="tabs">` + tabs.map(([k, lab]) =>
         `<button class="tb${k === sel ? ' on' : ''}" data-tab="${esc(k)}" data-key="${esc(key)}">${esc(lab)}</button>`).join('') + `</div>`;
     if (sel === 'sum') {
+      // Readiness (rule courses, e.g. C949): segment, guidance, best evidence.
+      for (const [t, lvl] of e.readiness || [])
+        h += `<div class="rd" style="${RD_STYLE[lvl] || ''};margin:2px 0${lvl === 'note' ? '' : ';font-weight:600'}">${esc(t)}</div>`;
       if (f.pa) h += `<div class="row"><span class="k">Tasks</span><span></span></div><div class="chips">${taskChips(e)}</div>`;
       if (f.oa) {
         h += `<div class="row"><span class="k">OA</span><span>${oa.passed ? 'passed' : esc(oa.used || 0) + ' of ' + esc(oa.max || 4) + ' used'}</span></div>`;
