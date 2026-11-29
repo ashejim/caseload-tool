@@ -863,6 +863,61 @@ def _norm_body(body: str, n: int = 60) -> str:
     return " ".join(t.split()).lower()[:n]
 
 
+def _truncated_of(short: str, full: str) -> bool:
+    """True when ``short`` is a cut-off copy of ``full`` — Salesforce's Notes
+    History table only carries a ~255-character preview (ShortText__c), while
+    Learner360 returns the whole note."""
+    s = _norm_body(short, 100_000).rstrip(".… ")
+    f = _norm_body(full, 100_000)
+    return len(s) >= 200 and len(f) > len(s) + 3 and f.startswith(s)
+
+
+def full_note_bodies(student_id: str = "", contact_id: str = "", *,
+                     db_path=HISTORY_DB) -> list:
+    """Stored note bodies longer than Salesforce's ~255-character preview for
+    one student (by student id, with or without leading zeros, or contact
+    id) — used to show cut-off notes in full. Read-only."""
+    sid = str(student_id or "").strip()
+    ids = [x for x in {sid, sid.lstrip("0")} if x]
+    conn = _connect(db_path)
+    try:
+        q, args = [], []
+        if ids:
+            q.append(f"student_id IN ({','.join('?' * len(ids))})")
+            args += ids
+        if contact_id:
+            q.append("contact_id = ?")
+            args.append(contact_id)
+        if not q:
+            return []
+        return [r[0] for r in conn.execute(
+            f"SELECT body FROM notes WHERE ({' OR '.join(q)}) AND "
+            "length(body) > 255", args)]
+    finally:
+        conn.close()
+
+
+def l360_wgu_id(student_id: str, *, db_path=HISTORY_DB) -> str:
+    """The Learner360 learner id for a student (l360_ids, else a saved course
+    cohort), '' when unknown. Read-only."""
+    sid = str(student_id or "").strip()
+    ids = [x for x in {sid, sid.lstrip("0")} if x]
+    if not ids:
+        return ""
+    conn = _connect(db_path)
+    try:
+        for tbl in ("l360_ids", "l360_cohort"):
+            r = conn.execute(
+                f"SELECT wgu_id FROM {tbl} WHERE student_id IN "
+                f"({','.join('?' * len(ids))}) AND COALESCE(wgu_id,'') != '' "
+                "LIMIT 1", ids).fetchone()
+            if r:
+                return r[0]
+        return ""
+    finally:
+        conn.close()
+
+
 def _find_same_note(conn, student_id: str, contact_id: str, created_at: str,
                     ntype: str, body: str, exclude=()) -> Optional[str]:
     """note_id of an already-stored note that is the SAME event as this one,
@@ -953,6 +1008,12 @@ def persist_notes(notes, *, student_id: str = "", contact_id: str = "",
                             if same.startswith("l360:"):
                                 l360_claimed.add(same)
                     if exists:
+                        # Keep a stored FULL body (Learner360) over this
+                        # scrape's cut-off preview of it.
+                        _old = conn.execute("SELECT body FROM notes WHERE "
+                                            "note_id = ?", (nid,)).fetchone()
+                        if _old and _truncated_of(vals["body"], _old[0] or ""):
+                            vals["body"] = _old[0]
                         # Don't blank a known student_id/contact_id if this scrape
                         # didn't carry one (COALESCE(NULLIF(...))).
                         conn.execute(
@@ -1278,6 +1339,15 @@ def persist_l360_notes(by_student: dict, *, contact_ids: Optional[dict] = None,
                                 "course_code END, last_seen_at = ? "
                                 "WHERE note_id = ?",
                                 (n.get("course") or "", now_iso, same))
+                            # The SF copy is a ~255-char preview: take the
+                            # full Learner360 text when it's a cut-off of it.
+                            _b = n.get("body") or ""
+                            _old = conn.execute("SELECT body FROM notes WHERE "
+                                                "note_id = ?", (same,)).fetchone()
+                            if _old and _truncated_of(_old[0] or "", _b):
+                                conn.execute("UPDATE notes SET body = ? WHERE "
+                                             "note_id = ?", (_b, same))
+                                st["full_text"] += 1
                         continue
                     st["new"] += 1
                     created, body = n["created_at"], n.get("body") or ""
@@ -1310,7 +1380,7 @@ def persist_l360_notes(by_student: dict, *, contact_ids: Optional[dict] = None,
         conn.close()
     out = {k: st.get(k, 0) for k in ("students", "notes", "already", "exact",
                                      "fuzzy", "type", "new", "no_time",
-                                     "dup_in_360")}
+                                     "dup_in_360", "full_text")}
     out["fuzzy_offset_hours"] = dict(sorted(offsets.items()))
     out["new_by_month"] = dict(sorted(new_months.items()))
     return out

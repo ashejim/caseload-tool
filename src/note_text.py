@@ -61,3 +61,34 @@ def fmt_note_date(iso: str) -> str:
         return d.strftime("%m/%d %I:%M %p").lstrip("0")
     except Exception:
         return s[:16].replace("T", " ")
+
+
+def _flat(s: str) -> str:
+    t = html.unescape(re.sub(r"<[^>]+>", " ", s or ""))
+    return " ".join(t.split()).lower()
+
+
+def fill_truncated(notes: list, bodies) -> int:
+    """Swap cut-off note texts (Salesforce's Notes History table carries only
+    a ~255-character preview) for the full text from ``bodies`` — longer
+    stored copies, e.g. from Learner360. Edits ``notes`` in place (the "text"
+    key; "full_text" marks a swap) and returns how many were filled."""
+    full = [(b, _flat(b)) for b in bodies or [] if b]
+    n = 0
+    for nt in notes or []:
+        t = nt.get("text") or ""
+        s = _flat(t).rstrip(".… ")
+        if len(s) < 200:
+            continue
+        hit = next((b for b, f in full if len(f) > len(s) + 3 and f.startswith(s)),
+                   None)
+        if hit:
+            nt["text"] = hit
+            nt["full_text"] = True
+            n += 1
+    return n
+
+
+def looks_truncated(text: str) -> bool:
+    """A Notes History preview that was likely cut at ~255 characters."""
+    return 245 <= len(text or "") <= 256

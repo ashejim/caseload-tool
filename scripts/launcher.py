@@ -106,6 +106,7 @@ from src.dates import (
 )
 from src.ema_links import parse_ema_url, build_ema_url
 from src.note_text import note_body_to_html, note_html_to_text, fmt_note_date
+from src.note_text import fill_truncated, looks_truncated
 # Public helpers imported under their existing private aliases so the many
 # in-file call sites stay unchanged.
 from src.names import (
@@ -6279,6 +6280,11 @@ class CaseloadPanel:
             if open_:
                 if body:
                     txt.insert("end", f"{body}\n", ("body",))
+                if body and url and not nt.get("full_text") \
+                        and looks_truncated(body):
+                    txt.insert("end", "(Salesforce's list shows only the first "
+                               "~255 characters — Open full note for the rest.)\n",
+                               ("meta",))
                 if url:
                     lnk = f"lnk{i}"
                     txt.insert("end", "Open full note ↗\n", ("link", lnk))
@@ -28122,6 +28128,58 @@ class App:
                 pass
         self.worker.submit_fetch_my_notes(query, on_fast)
 
+    def _fill_full_notes(self, notes: list, sid: str, cid: str) -> int:
+        """Swap cut-off note previews for stored full text (history.notes —
+        Learner360 copies). → how many were filled."""
+        try:
+            return fill_truncated(notes, history.full_note_bodies(sid, cid))
+        except Exception:
+            return 0
+
+    def _fetch_full_notes_l360(self, notes: list, sid: str, cid: str,
+                               label: str, panel) -> None:
+        """Notes still cut off after _fill_full_notes: pull this one student's
+        notes from Learner360 (READ-ONLY, background), store them (which also
+        upgrades the stored previews) and re-render in full."""
+        left = [n for n in notes if not n.get("full_text")
+                and looks_truncated(note_html_to_text(n.get("text") or ""))]
+        if not (left and sid) or not self.worker.ready_event.is_set():
+            return
+        try:
+            w = history.l360_wgu_id(sid)
+        except Exception:
+            w = ""
+        if not w:
+            return
+        key = sid.lstrip("0")
+
+        def on_done(res):
+            def work():
+                got = (res or {}).get("by_student") or {}
+                if got:
+                    try:
+                        history.persist_l360_notes(
+                            got, contact_ids={key: cid} if cid else None,
+                            mark_done=False)
+                    except Exception:
+                        pass
+                n = self._fill_full_notes(notes, sid, cid)
+
+                def ui():
+                    if n and getattr(panel, "_last_notes", None) is notes:
+                        panel._render_notes()       # keeps expanded notes open
+                        self._append_log(f"  ↳ {n} cut-off note(s) now shown "
+                                         "in full (from Learner360).")
+                try:
+                    self.root.after(0, ui)
+                except Exception:
+                    pass
+            threading.Thread(target=work, daemon=True,
+                             name="notes-full-text").start()
+
+        self.worker.submit_l360_notes_fetch([(w, key)], on_done, surface=False,
+                                            background=True)
+
     def _review_notes_scrape(self, query: str, label: str, panel) -> None:
         """Fetch a student's FULL note history (all authors) on the worker
         thread and render them. Navigates to the record + scrapes the Notes
@@ -28137,8 +28195,15 @@ class App:
                     panel._notes_load_done()
                     if res and not res.get("error"):
                         notes = res.get("notes") or []
+                        # The scrape only has Salesforce's ~255-char preview:
+                        # fill cut-off notes from stored full text first.
+                        _fsid = (str(query).strip()
+                                 if str(query or "").strip().isdigit() else "")
+                        self._fill_full_notes(notes, _fsid, cid)
                         panel.show_notes(label, notes)
                         panel._hide_load_all_btn()   # full set now shown
+                        self._fetch_full_notes_l360(notes, _fsid, cid, label,
+                                                    panel)
                         # Phase 1a (persist-on-view): stash this FULL, all-author
                         # thread — the only note path carrying inbound student
                         # messages — so inbound texts + real contact timing
