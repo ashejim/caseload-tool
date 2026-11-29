@@ -231,6 +231,13 @@ def summarize(course: str, ca: Optional[dict], pre_rows: list,
     if not links.get("coaching") and coach_base and pidm and cv and oa.get("id"):
         links["coaching"] = (f"{coach_base}/studentPidm/{pidm}/assessmentId/"
                              f"{oa['id']}/courseVersionId/{cv}")
+    # The PRE-A's own coaching report: same report page, the pre-A's
+    # assessment id (the Pre-A tab used to offer only the OA's report).
+    _m = _COACH_RE.match(links.get("coaching") or "")
+    _base = coach_base or (_m.group(1) if _m else "")
+    if not links.get("preA") and _base and pidm and cv and pre_a.get("id"):
+        links["preA"] = (f"{_base}/studentPidm/{pidm}/assessmentId/"
+                         f"{pre_a['id']}/courseVersionId/{cv}")
     links = {k: v for k, v in links.items() if v}
     if not (sit or pre or nxt or latest or links or approval):
         return None

@@ -8003,8 +8003,8 @@ class CaseloadPanel:
             links = (a or {}).get("links") or {}
             col = 0
             for key, label, ok in (("cos", "Course page", True),
-                                   ("coaching", "Coaching report", f["oa"]),
-                                   ("preA", "Pre-A report", f["pre"])):
+                                   ("coaching", "OA coaching report", f["oa"]),
+                                   ("preA", "Pre-A coaching report", f["pre"])):
                 if ok and links.get(key):
                     ctk.CTkButton(
                         bar, text=label, height=24, width=10,

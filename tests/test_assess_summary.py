@@ -148,6 +148,19 @@ def test_box_flags_and_grid():
     assert asum.grid({}) == {"cols": [], "rows": []}
 
 
+def test_pre_a_gets_its_own_coaching_link():
+    ca = {"pidm": "77", "cv": "40160025",
+          "assessments": {"oa": {"id": "111", "attempts": [
+              {"n": 1, "status": "Not Passed", "score": "67", "result": "2026-11-11"}]},
+              "preA": {"id": "222", "code": "PVXO"}}}
+    ri = {"links": {"coaching": "https://my.wgu.edu/coaching-report/v4-1/studentPidm/77/"
+                                "assessmentId/111/courseVersionId/40160025"}}
+    s = asum.summarize("C949", ca, [], ri)
+    assert s["links"]["preA"] == ("https://my.wgu.edu/coaching-report/v4-1/studentPidm/77/"
+                                  "assessmentId/222/courseVersionId/40160025")
+    assert "assessmentId/111" in s["links"]["coaching"]
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

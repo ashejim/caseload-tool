@@ -292,7 +292,7 @@ def test_cohort_student_panel_with_assessments():
         assert "Assessments" in panel and "cut 74" in panel and "3 of 4 used" in panel
         assert "attempt 4" in panel and "Hash tables" in panel
         assert "WST- CS Apps student" in panel and "first 58%" in panel
-        assert "Course page" in panel and "Coaching report" in panel
+        assert "Course page" in panel and "OA coaching report" in panel
         pg.evaluate("""() => document.querySelector('[data-cn=panel]').shadowRoot
                           .querySelector('[data-act=refresh-assess]').click()""")
         out = pg.evaluate("window.__cnOverlay.takeOutbox()")

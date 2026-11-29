@@ -1069,8 +1069,8 @@ _OVERLAY_JS = r"""
     }
     const L = a.links || {}, btns = [];
     if (L.cos) btns.push(`<a class="lnk" href="${esc(L.cos)}" target="_blank" rel="noopener">Course page</a>`);
-    if (f.oa && L.coaching) btns.push(`<a class="lnk" href="${esc(L.coaching)}" target="_blank" rel="noopener">Coaching report</a>`);
-    if (f.pre && L.preA) btns.push(`<a class="lnk" href="${esc(L.preA)}" target="_blank" rel="noopener">Pre-A report</a>`);
+    if (f.oa && L.coaching) btns.push(`<a class="lnk" href="${esc(L.coaching)}" target="_blank" rel="noopener">OA coaching report</a>`);
+    if (f.pre && L.preA) btns.push(`<a class="lnk" href="${esc(L.preA)}" target="_blank" rel="noopener">Pre-A coaching report</a>`);
     if (e.assess) btns.push(`<button class="lnk" data-act="refresh-assess" data-course="${esc(course)}" title="Re-import this student's ${esc(course)} attempts, scores and coaching">↻ refresh</button>`);
     if (btns.length) h += `<div class="links">${btns.join('')}</div>`;
     return h + `</div>`;

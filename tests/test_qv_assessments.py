@@ -84,7 +84,7 @@ def test_box_renders_pa_and_oa_with_tabs():
             assert "Assessments · C949 · VXO1 · cut 74" in t
             assert "3 of 4 used" in t and "attempt 4" in t and "Hash tables" in t
             assert "Pre 1" in t and "OA 3" in t and "55%" in t      # the grid
-            assert "Coaching report" in t
+            assert "OA coaching report" in t
             # Every tab renders.
             body = ctk.CTkFrame(root)
             f = assess_summary.box_flags(OA, False)
