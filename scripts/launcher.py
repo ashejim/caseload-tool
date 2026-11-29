@@ -13809,10 +13809,28 @@ class App:
         students), then refresh near-finish + new + stalest students —
         assessments, then 90 days of activity. One course at a time, each step
         a background job that yields to the user. True if started."""
-        if getattr(self, "_cw", None):
-            if manual:
-                self._append_log("The course watch is already running.")
-            return False
+        st = getattr(self, "_cw", None)
+        if st:
+            idle = time.time() - st.get("t_last", st["t0"])
+            if idle > self._CW_STALL_S:
+                # A step's callback never came back (browser restarted / lost
+                # mid-step, an import that failed silently) — the run would
+                # otherwise block every later start until the app restarts.
+                cur = st["courses"][min(st["i"], len(st["courses"]) - 1)]
+                self._append_log(
+                    f"The previous course watch looked stuck ({cur}, "
+                    f"{st.get('stage', 'starting')}, no progress for "
+                    f"{idle / 60:.0f} min) — starting a fresh run.")
+                self._cw = None
+            else:
+                if manual:
+                    cur = st["courses"][min(st["i"], len(st["courses"]) - 1)]
+                    self._append_log(
+                        f"The course watch is already running — on {cur} "
+                        f"({st.get('stage', 'starting')}, course {st['i'] + 1} of "
+                        f"{len(st['courses'])}), {(time.time() - st['t0']) / 60:.0f} "
+                        "min so far. It'll finish on its own.")
+                return False
         if getattr(self, "_offline", False) or not self.worker.ready_event.is_set():
             if manual:
                 self._append_log("Browser not ready yet — wait and try again.")
@@ -13834,10 +13852,24 @@ class App:
         self._cw_next()
         return True
 
+    # A run with no progress for this long is treated as stuck (see
+    # _start_course_watch). One course's assessment import can take 20–30 min
+    # (longer while it yields to the user), and each step reports progress.
+    _CW_STALL_S = 60 * 60
+
+    def _cw_touch(self, stage: str) -> None:
+        """Record that the course watch made progress (stall detection +
+        the 'already running' message)."""
+        st = getattr(self, "_cw", None)
+        if st:
+            st["t_last"] = time.time()
+            st["stage"] = stage
+
     def _cw_next(self) -> None:
         st = getattr(self, "_cw", None)
         if not st:
             return
+        self._cw_touch("roster")
         if st["i"] >= len(st["courses"]):
             self._cw = None
             try:
@@ -13861,6 +13893,7 @@ class App:
     def _cw_advance(self) -> None:
         st = getattr(self, "_cw", None)
         if st:
+            self._cw_touch("next course")
             st["i"] += 1
             self.root.after(1000, self._cw_next)
 
@@ -13868,6 +13901,7 @@ class App:
         st = getattr(self, "_cw", None)
         if not st:
             return
+        self._cw_touch("assessments")
         res = res or {}
         if res.get("error"):
             self._append_log(f"  Course watch {course}: roster failed — "
@@ -13914,6 +13948,7 @@ class App:
     def _cw_activity(self, course: str, tg, tries: int = 0) -> None:
         if not getattr(self, "_cw", None):
             return
+        self._cw_touch("activity")
         act = [(w, s) for (w, s, *_r) in tg if w]
         if not act:
             self._cw_advance()
