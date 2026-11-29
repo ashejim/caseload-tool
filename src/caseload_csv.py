@@ -118,6 +118,17 @@ DISPLAY_TO_CSV: dict[str, str] = {
     "OA Last Score": "OALastScore",
     "OA Passed": "OAPassed",                       # Yes / No
     "OA Approval Requested": "OAApprovalRequested",  # Yes when pending
+    "Pre-A First Date": "PreAFirstDate",
+    "Days Since First Pre-A": "DaysSinceFirstPreA",
+    "Pre-A Passed Only on Retake": "PreARetakePass",   # Yes / No
+    "OA Points From Cut": "OAPointsFromCut",       # last OA score − cut
+    "OA Next Scheduled": "OANextScheduled",
+    "Weakest Competency": "WeakestCompetency",     # latest coaching report
+    "Pre-A Recursion %": "PreARecursionPct",       # first sitting, C949
+    "Pre-A Big-O %": "PreABigOPct",                # first sitting, C949
+    # OA prep segment (src/prep_segments: C949 prep plan) — 1A / 1B / 2A–2C /
+    # OA fail near|far / Heading to 4th / Passed …; blank for other courses.
+    "Prep Segment": "PrepSegment",
     # (The program mentor's EMAIL from Learner360 fills "ProgramMentorEmail",
     # one of PM_EMAIL_COLS, so the CC-the-PM paths pick it up.)
 }

@@ -99,9 +99,10 @@ def test_assess_filter_columns():
         "pre": {"sittings": 2, "first_pct": 48, "last_pct": 71},
         "oa": {"used": 2, "passed": False, "approval": {"n": 3},
                "sittings": [{"score": 55}, {"score": None}]}})
-    assert r == {"PreAFirstPct": 48, "PreALastPct": 71, "PreASittings": 2,
-                 "OAUsed": 2, "OALastScore": 55, "OAPassed": "No",
-                 "OAApprovalRequested": "Yes"}, r
+    want = {"PreAFirstPct": 48, "PreALastPct": 71, "PreASittings": 2,
+            "OAUsed": 2, "OALastScore": 55, "OAPassed": "No",
+            "OAApprovalRequested": "Yes"}
+    assert {k: r[k] for k in want} == want, r
     blank = {}
     L.App._apply_assess_columns(blank, None)              # course without data
     assert set(blank.values()) == {""}, blank

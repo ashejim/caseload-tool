@@ -1,0 +1,122 @@
+"""OA prep segments (src/prep_segments — C949 prep plan rules), first-sitting
+pre-A topic % (history.prea_first_topic_pct) and the C949 caseload columns
+(App._apply_assess_columns). Synthetic data; temp DB only.
+
+Run: python tests/test_prep_segments.py
+"""
+import importlib.util
+import os
+import sqlite3
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+import _real_db_guard  # noqa: E402,F401
+from src import history, prep_segments as ps  # noqa: E402
+
+
+def S(first_pct=None, sittings=1, oa_sits=(), passed=False, used=None,
+      scheduled="", cut=74):
+    pre = {"sittings": sittings,
+           "first": ({"n": 1, "date": "2026-11-01", "pct": first_pct,
+                      "passed": (first_pct or 0) >= 74} if sittings else {})}
+    sits = [{"n": i + 1, "score": sc, "passed": False} for i, sc in enumerate(oa_sits)]
+    return {"cut": cut, "pre": pre,
+            "oa": {"used": used if used is not None else len(sits),
+                   "passed": passed, "sittings": sits,
+                   "next": {"scheduled": scheduled} if scheduled else None}}
+
+
+def test_segments_follow_prep_plan():
+    seg = ps.segment
+    assert seg("C949", S(sittings=0)) == "No pre-A yet"
+    assert seg("C949", S(first_pct=None)) == "Pre-A taken (score unknown)"
+    assert seg("C949", S(82), days_since_first_pre=5) == "1A"
+    assert seg("C949", S(90), days_since_first_pre=5) == "1A"
+    assert seg("C949", S(90), days_since_first_pre=20) == "1A unverified"
+    assert seg("C949", S(90, scheduled="2026-12-01"), days_since_first_pre=20) == "1A"
+    assert seg("C949", S(84), days_since_first_pre=40) == "1A"      # <86: not unverified
+    assert seg("C949", S(76)) == "1B" and seg("C949", S(74)) == "1B"
+    assert seg("C949", S(70)) == "2A" and seg("C949", S(62)) == "2B"
+    assert seg("C949", S(40)) == "2C"
+    assert seg("C949", S(80, oa_sits=[68])) == "OA fail near"   # within 7 of 74
+    assert seg("C949", S(80, oa_sits=[66])) == "OA fail far"
+    assert seg("C949", S(80, oa_sits=[60, 71])) == "OA fail near"  # latest counts
+    assert seg("C949", S(80, oa_sits=[None])) == "OA fail (score unknown)"
+    assert seg("C949", S(80, oa_sits=[60, 65, 70])) == "Heading to 4th"
+    assert seg("C949", S(80, oa_sits=[60, 65, 70, 72])) == "Attempt 4 fail"
+    assert seg("C949", S(80, oa_sits=[60], passed=True)) == "Passed"
+    assert seg("C769", S(80)) == "" and seg("C949", None) == ""
+    for g in ("1A", "1B", "2A", "2B", "2C", "OA fail near", "OA fail far",
+              "Heading to 4th", "Attempt 4 fail", "No pre-A yet", "1A unverified",
+              "OA fail (score unknown)", "Pre-A taken (score unknown)", "Passed"):
+        assert ps.GUIDANCE.get(g), g
+
+
+def test_first_sitting_topic_pct():
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        history._connect(path).close()                     # create the schema
+        con = sqlite3.connect(path)
+        con.executemany("INSERT INTO preA_item (assessment_code, item_code, competency,"
+                        " topic, item_type, text_json, first_seen_at) VALUES (?,?,?,?,?,?,?)",
+                        [("PVXO", f"R{i}", "4048.4.4", "20700229", "MC", "{}", "x") for i in range(4)]
+                        + [("PVXO", f"B{i}", "4048.4.4", "35400256", "MC", "{}", "x") for i in range(2)])
+        rows = []
+        for n, rc, bc in ((2, 4, 2), (1, 1, 0)):            # sitting 1: 1/4 rec, 0/2 big-O
+            rows += [("C949", "000111", "PVXO", n, "2026-11-0%d" % n, 0, f"R{i}", "4048.4.4",
+                      1 if i < rc else 0, "A") for i in range(4)]
+            rows += [("C949", "000111", "PVXO", n, "2026-11-0%d" % n, 0, f"B{i}", "4048.4.4",
+                      1 if i < bc else 0, "A") for i in range(2)]
+        con.executemany("INSERT INTO preA_response (course, student_id, assessment_code,"
+                        " attempt_n, attempt_date, passed, item_code, competency, correct,"
+                        " answer) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+        con.commit()
+        con.close()
+        got = history.prea_first_topic_pct("C949", ["20700229", "35400256"], db_path=path)
+        assert got == {"111": {"20700229": 25, "35400256": 0}}, got   # FIRST sitting only
+        assert history.prea_first_topic_pct("C949", [], db_path=path) == {}
+        assert history.prea_first_topic_pct("C949", ["20700229"], ["999"], db_path=path) == {}
+    finally:
+        os.remove(path)
+
+
+def test_c949_caseload_columns():
+    spec = importlib.util.spec_from_file_location(
+        "launcher_ps_test", os.path.join(ROOT, "scripts", "launcher.py"))
+    L = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(L)
+    a = S(70, sittings=3, oa_sits=[66])
+    a["pre"]["retake_pass"] = True
+    a["attempts"] = [{"n": 1, "comps": [
+        {"title": "Explains Algorithms", "pct": 40},
+        {"title": "Applies Algorithms", "rating": "COMPETENT"}]}]
+    r = {}
+    L.App._apply_assess_columns(r, a, course="C949",
+                                topics={"20700229": 25, "35400256": 0})
+    assert r["PrepSegment"] == "OA fail far" and r["OAPointsFromCut"] == -8
+    assert r["PreAFirstDate"] == "2026-11-01" and r["PreARetakePass"] == "Yes"
+    assert r["WeakestCompetency"] == "Explains Algorithms"
+    assert r["PreARecursionPct"] == 25 and r["PreABigOPct"] == 0
+    assert isinstance(r["DaysSinceFirstPreA"], int)
+    other = {}
+    L.App._apply_assess_columns(other, S(80), course="C769")
+    assert other["PrepSegment"] == "" and other["PreARecursionPct"] == ""
+    from src import caseload_csv
+    assert caseload_csv.display_for_column("PrepSegment") == "Prep Segment"
+
+
+def main():
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for t in tests:
+        t()
+        print(f"  ok  {t.__name__}")
+    print(f"All {len(tests)} tests passed.")
+
+
+if __name__ == "__main__":
+    main()

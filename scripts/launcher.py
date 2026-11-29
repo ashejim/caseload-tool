@@ -20087,6 +20087,16 @@ class App:
             assess_map = assess_summary.load(_ids, only=_ids).get("assess") or {}
         except Exception:
             assess_map = {}
+        # First-sitting % on each rule course's key pre-A topics (C949:
+        # recursion + Big-O), for the topic columns / prep segment.
+        from src import prep_segments
+        topic_map: dict = {}
+        for _c, _rules in prep_segments.COURSE_RULES.items():
+            try:
+                topic_map[_c] = history.prea_first_topic_pct(
+                    _c, list((_rules.get("key_topics") or {}).values()), _ids)
+            except Exception:
+                topic_map[_c] = {}
 
         def _num(v):
             return "" if v is None else v
@@ -20142,7 +20152,9 @@ class App:
                 r[col] = _num(eg.get(key))
             # Assessment data (OA attempts / scores, pre-assessment %).
             self._apply_assess_columns(
-                r, (assess_map.get(sid.lstrip("0")) or {}).get(course.upper()))
+                r, (assess_map.get(sid.lstrip("0")) or {}).get(course.upper()),
+                course=course, topics=(topic_map.get(course.upper()) or {}).get(
+                    sid.lstrip("0")))
             # Plan first: the Signals summary reads LastCourseInTerm.
             self._apply_plan_columns(r, plan_map.get(sid.lstrip("0")), course)
             self._apply_signal_columns(r, eg)
@@ -20152,7 +20164,8 @@ class App:
             r["_pm_email_logged"] = pm[1] if pm else ""
 
     @staticmethod
-    def _apply_assess_columns(r: dict, a) -> None:
+    def _apply_assess_columns(r: dict, a, course: str = "",
+                              topics: Optional[dict] = None) -> None:
         """Pre-assessment / OA filter columns from one assessment summary
         (src/assess_summary), blank when the course has none:
           PreAFirstPct / PreALastPct — % on the first / latest pre-assessment
@@ -20175,6 +20188,37 @@ class App:
                                        if t.get("score") is not None), None))
         r["OAPassed"] = ("Yes" if oa.get("passed") else "No") if sits else ""
         r["OAApprovalRequested"] = "Yes" if oa.get("approval") else ""
+        # First pre-A sitting + timing, distance to the cut, next booking.
+        first = pre.get("first") or {}
+        r["PreAFirstDate"] = first.get("date") or ""
+        _d = days_since(first.get("date") or "") if first.get("date") else None
+        r["DaysSinceFirstPreA"] = blank(_d)
+        r["PreARetakePass"] = (("Yes" if pre.get("retake_pass") else "No")
+                               if first else "")
+        _cut = a.get("cut")
+        r["OAPointsFromCut"] = (r["OALastScore"] - _cut
+                                if r["OALastScore"] != "" and _cut else "")
+        r["OANextScheduled"] = ((oa.get("next") or {}).get("scheduled") or "")
+        # Weakest competency on the latest coaching report (lowest % /
+        # rating).
+        _rank = {"unsat": 1, "appro": 2, "compe": 3, "exemp": 4}
+        _att = [t for t in a.get("attempts") or [] if t.get("comps")]
+        _weak = ""
+        if _att:
+            _w = min(_att[-1]["comps"], key=lambda x: (
+                x["pct"] if x.get("pct") is not None
+                else 25 * _rank.get(str(x.get("rating") or "")[:5].lower(), 0)))
+            _weak = str(_w.get("title") or _w.get("num") or "")
+        r["WeakestCompetency"] = _weak
+        # Key pre-A topics (first sitting) + the prep segment (rule courses).
+        from src import prep_segments
+        _rules = prep_segments.rules_for(course) or {}
+        _kt = _rules.get("key_topics") or {}
+        topics = topics or {}
+        r["PreARecursionPct"] = blank(topics.get(_kt.get("recursion", "-")))
+        r["PreABigOPct"] = blank(topics.get(_kt.get("big_o", "-")))
+        r["PrepSegment"] = prep_segments.segment(
+            course, a or None, days_since_first_pre=_d)
 
     @staticmethod
     def _apply_plan_columns(r: dict, plan, course: str) -> None:

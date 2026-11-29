@@ -239,7 +239,14 @@ def summarize(course: str, ca: Optional[dict], pre_rows: list,
         "oa": {"used": used, "max": OA_MAX, "passed": passed, "sittings": sit,
                "next": nxt, "approval": approval},
         "pre": {"sittings": pre_n, "rows": pre[-8:],
-                "first_pct": next((p["pct"] for p in pre if p.get("pct") is not None), None),
+                # The FIRST sitting only (retakes repeat the same items, so
+                # only sitting 1 measures readiness) — not "first with a %".
+                "first": ({"n": pre[0].get("n"), "date": pre[0].get("date") or "",
+                           "pct": pre[0].get("pct"),
+                           "passed": bool(pre[0].get("passed"))} if pre else {}),
+                "first_pct": pre[0].get("pct") if pre else None,
+                "retake_pass": (bool(pre) and not pre[0].get("passed")
+                                and any(p.get("passed") for p in pre[1:])),
                 "last_pct": next((p["pct"] for p in reversed(pre)
                                   if p.get("pct") is not None), None),
                 "last_date": pre[-1]["date"] if pre else "",

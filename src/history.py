@@ -1499,6 +1499,46 @@ def persist_course_assess(course: str, by_student: dict, *,
         conn.close()
 
 
+def prea_first_topic_pct(course: str, topics, student_ids=None, *,
+                         db_path=HISTORY_DB) -> dict:
+    """% correct on the given pre-A topics in each student's FIRST stored
+    pre-assessment sitting: {student id w/o leading zeros: {topic: pct}}.
+    Topics are preA_item.topic ids (e.g. C949 recursion '20700229').
+    Read-only."""
+    topics = [str(t) for t in topics or [] if str(t)]
+    if not topics:
+        return {}
+    want = None if student_ids is None else {
+        str(s).lstrip("0") for s in student_ids if str(s).strip()}
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT r.student_id, r.attempt_n, i.topic, r.correct "
+            "FROM preA_response r JOIN preA_item i "
+            "ON i.assessment_code = r.assessment_code AND i.item_code = r.item_code "
+            f"WHERE r.course = ? AND i.topic IN ({','.join('?' * len(topics))})",
+            (str(course).upper(), *topics)).fetchall()
+    finally:
+        conn.close()
+    first: dict = {}
+    for sid, n, _t, _c in rows:
+        sid = str(sid).lstrip("0")
+        if want is not None and sid not in want:
+            continue
+        if n is not None and (sid not in first or n < first[sid]):
+            first[sid] = n
+    tally: dict = {}
+    for sid, n, topic, correct in rows:
+        sid = str(sid).lstrip("0")
+        if first.get(sid) != n:
+            continue
+        t = tally.setdefault(sid, {}).setdefault(str(topic), [0, 0])
+        t[0] += 1 if correct else 0
+        t[1] += 1
+    return {sid: {tp: round(100 * c / n) for tp, (c, n) in by.items() if n}
+            for sid, by in tally.items()}
+
+
 def approval_check_targets(*, cap: int = 40, min_hours: float = 2.5,
                            db_path=HISTORY_DB,
                            now: Optional[datetime] = None) -> list:

@@ -70,6 +70,7 @@ SRC_MODULES = [
     "src.browser_engines",
     "src.features",
     "src.column_groups",
+    "src.prep_segments",
 ]
 
 

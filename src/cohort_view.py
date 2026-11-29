@@ -111,10 +111,9 @@ def build_rows(courses, cohort: dict, roster_rows: list,
                 # Pass / fail of the FIRST pre-assessment sitting (later
                 # retakes aren't comparable) — with Pre-A First % this targets
                 # e.g. "passed the pre-A first time, but under 83%".
-                _pre_rows = pre.get("rows") or []
+                _first = pre.get("first") or {}
                 row["Pre-A First Passed"] = (
-                    ("Yes" if _pre_rows[0].get("passed") else "No")
-                    if _pre_rows else "")
+                    ("Yes" if _first.get("passed") else "No") if _first else "")
                 row["Pre-A Last %"] = "" if pre.get("last_pct") is None else pre["last_pct"]
                 row["Pre-A Since Last OA"] = pre.get("since_last_oa") or 0
                 # Per competency: every attempt + the latest (sortable).
@@ -142,6 +141,14 @@ def build_rows(courses, cohort: dict, roster_rows: list,
                         row[f"{_short(title)} (all)"] = ""
                         row[f"{_short(title)} (last)"] = ""
                 row["Weakest Competency"] = worst[1] if worst else ""
+            # OA prep segment (src/prep_segments; blank for courses without
+            # rules) — e.g. filter a cohort action on 'Prep Segment is 2C'.
+            from src import prep_segments
+            from src.dates import days_since
+            _f = (pre.get("first") or {}).get("date") or ""
+            row["Prep Segment"] = prep_segments.segment(
+                course, s or None,
+                days_since_first_pre=days_since(_f) if _f else None)
             row.update({"_cohort": True, "_course": course,
                         "_uuid": m.get("wgu_id") or "",
                         "Contact id": ro.get("contactID") or ""})
