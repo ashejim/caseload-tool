@@ -152,6 +152,25 @@ def test_cohort_quick_view_renders():
         root.destroy()
 
 
+def test_review_notes_for_cohort_student_deep_links_by_contact_id():
+    # A cohort student isn't on my caseload: skip the my-notes API (keyed to my
+    # grid) and the caseload search; scrape Notes History via the Contact id.
+    from scripts import launcher
+    calls = []
+    app = object.__new__(launcher.App)
+    app._contact_ids = {}
+    app._append_log = lambda *a, **k: None
+    app.worker = types.SimpleNamespace(
+        submit_fetch_my_notes=lambda *a, **k: calls.append(("mine", a)),
+        submit_fetch_notes=lambda q, cb, contact_id="": calls.append(("all", q, contact_id)),
+        grid_student_contact_map=lambda: {})
+    panel = types.SimpleNamespace(
+        _qv_row={"_cohort": True, "Contact id": "003COHORT", "Student ID": "000123"},
+        show_notes_loading=lambda label: None)
+    launcher.App._review_notes(app, "000123", "Ann", panel)
+    assert calls == [("all", "000123", "003COHORT")], calls
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

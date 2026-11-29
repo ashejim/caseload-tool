@@ -28053,8 +28053,10 @@ class App:
         # Off-caseload student: the record is already open (deep-linked). The
         # my-notes API is keyed to the user's caseload grid, so skip it and
         # scrape the open record's Notes History directly (via its Contact id).
+        # Course-cohort students (another instructor's caseload) likewise aren't
+        # in the grid or the caseload view — same direct Contact-id scrape.
         qv = getattr(panel, "_qv_row", None) or {}
-        if qv.get("_offcaseload"):
+        if qv.get("_offcaseload") or qv.get("_cohort"):
             self._review_notes_scrape(query, label, panel)
             return
         def on_fast(res):
@@ -28152,7 +28154,7 @@ class App:
             # name query can't be row-filtered — use the open record's Contact
             # id (from the quick-view profile) so the scrape deep-links to them.
             qv = getattr(panel, "_qv_row", None) or {}
-            if qv.get("_offcaseload"):
+            if qv.get("_offcaseload") or qv.get("_cohort"):
                 cid = str(qv.get("Contact id") or "").strip()
         if not cid and query:
             # On-caseload student not in the (partial Mongoose-segment) map:
