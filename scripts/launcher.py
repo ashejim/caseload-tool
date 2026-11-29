@@ -6529,7 +6529,8 @@ class CaseloadPanel:
             else:
                 source = "cohort"
             self.app._start_course_assess(course, dry="dry" in low,
-                                          everyone="all" in low, source=source)
+                                          everyone="all" in low, source=source,
+                                          full="all" in low)
             return "break"
         # "cpt: C949 [dry] [all] [labeled]" — scrape the Course Planning Tool
         # (Experience/Confidence/Knowledge) scores from the external vendor
@@ -11273,7 +11274,7 @@ class App:
             return
         self._append_log(f"Refreshing {course} assessments for one student "
                          "(from the Learner360 panel)…")
-        if not self._start_course_assess(course, targets=[t],
+        if not self._start_course_assess(course, targets=[t], full=True,
                                          on_finish=self._push_overlay_snapshot):
             self._append_log("  …another assessment import is running — try "
                              "again when it finishes.")
@@ -14316,7 +14317,7 @@ class App:
     def _start_course_assess(self, course: str, dry: bool = False,
                              everyone: bool = False,
                              source: str = "cohort", targets=None,
-                             on_finish=None) -> bool:
+                             on_finish=None, full: bool = False) -> bool:
         """Import ``course``'s assessment data in small background batches that
         yield to the user. ``source`` 'cohort' = the saved Learner360 roster
         (the enrolled students, all fails); 'passers' = students who PASSED,
@@ -14324,7 +14325,13 @@ class App:
         from the Any-Course roster capture (coursescan_roster.json), targeted
         by PIDM + the roster's CourseVersion. ``dry`` reads 10 and reports
         counts without storing. Students stored in the last 2 days are skipped
-        (resume after an interruption) unless ``everyone``."""
+        (resume after an interruption) unless ``everyone``.
+
+        INCREMENTAL unless ``full``: stored course versions are reused and the
+        pre-A / coaching reports are only re-fetched when a student's resulted
+        attempts changed (history.course_assess_known → the worker). Cohort
+        students who already PASSED the OA are skipped (their data is final)
+        unless ``everyone``."""
         if getattr(self, "_cabg", None):
             self._append_log("A course assessment import is already running.")
             return False
@@ -14363,6 +14370,18 @@ class App:
                 self._append_log(f"No saved {course} roster — run l360cohort: "
                                  f"{course} save first.")
                 return
+        known = None
+        if not full:
+            try:
+                known = history.course_assess_known(course)
+            except Exception:
+                known = None
+        passed_skipped = 0
+        if known and source == "cohort" and targets is None and not everyone:
+            before = len(tg)
+            tg = [t for t in tg
+                  if not (known.get(str(t[1]).lstrip("0")) or {}).get("passed")]
+            passed_skipped = before - len(tg)
         skipped = 0
         if not dry and not everyone:
             try:
@@ -14381,6 +14400,7 @@ class App:
             tg = tg[:10]
         from collections import Counter
         self._cabg = {"course": course, "targets": tg, "i": 0, "dry": dry,
+                      "known": known,
                       "counts": Counter(), "stored": Counter(),
                       "t0": time.time(), "on_finish": on_finish}
         self._append_log(
@@ -14389,6 +14409,10 @@ class App:
             f"{'dry run on' if dry else 'importing'} "
             f"{len(tg)} students in the background"
             + (f" (skipping {skipped} already imported)" if skipped else "")
+            + (f" (skipping {passed_skipped} who passed)" if passed_skipped
+               else "")
+            + ("; incremental — unchanged reports are skipped (l360assess: "
+               f"{course} all = full re-fetch)" if known else "")
             + (f"; {unresolved} passer(s) skipped — no Learner360 id yet"
                if source == "passers" and unresolved else "")
             + ", "
@@ -14448,7 +14472,8 @@ class App:
             except Exception:
                 pass
 
-        self.worker.submit_course_assess_fetch(st["course"], part, on_done)
+        self.worker.submit_course_assess_fetch(st["course"], part, on_done,
+                                               known=st.get("known"))
 
     def _cabg_got(self, n: int, res) -> None:
         st = getattr(self, "_cabg", None)
@@ -14509,7 +14534,7 @@ class App:
         if st["i"] % 100 < n:
             self._append_log(f"  {st['course']} assessments: {st['i']}/"
                              f"{len(st['targets'])} students…")
-        self.root.after(1000, self._cabg_step)
+        self.root.after(200, self._cabg_step)
 
     # ---- Course Planning Tool (CPT) vendor scrape -----------------------
     _CPT_BATCH = 3            # ~12 s per student; keep the worker responsive

@@ -574,10 +574,12 @@ class BrowserWorker:
         self.q.put(("L360_COHORT", course, on_done, surface))
 
     def submit_course_assess_fetch(self, course: str, targets: list,
-                                   on_done: Callable[[dict], None]) -> None:
+                                   on_done: Callable[[dict], None],
+                                   known: Optional[dict] = None) -> None:
         """READ-ONLY course assessment import for some learners (see
-        _course_assess_fetch)."""
-        self.q.put(("COURSE_ASSESS", course, targets, on_done))
+        _course_assess_fetch). ``known`` = history.course_assess_known(…) for
+        an incremental fetch."""
+        self.q.put(("COURSE_ASSESS", course, targets, on_done, known))
 
     def submit_cpt_fetch(self, course: str, targets: list,
                          on_done: Callable[[dict], None],
@@ -1391,10 +1393,11 @@ class BrowserWorker:
             finally:
                 on_done(res)
         elif cmd[0] == "COURSE_ASSESS":
-            _, course, targets, on_done = cmd
+            _, course, targets, on_done, known = cmd
             res = {}
             try:
-                res = self._course_assess_fetch(ctx, course, targets)
+                res = self._course_assess_fetch(ctx, course, targets,
+                                                known=known)
             except Exception as e:
                 res = {"error": f"course assessment import crashed: {e}"}
             finally:
@@ -3509,12 +3512,21 @@ class BrowserWorker:
         return {"ok": True, "by_course": by, "counts": dict(counts)}
 
     def _course_assess_fetch(self, ctx, course: str, targets: list,
-                             background: bool = True) -> dict:
+                             background: bool = True,
+                             known: Optional[dict] = None) -> dict:
         """READ-ONLY: per learner [(wgu_id, student_id, pidm)] — degree plan
         v1 (course version) + v2 (prior/transferred courses) via Learner360;
         then via the student-portal page: assessment attempts, engagement,
         the pre-assessment report (items + answers) and OA coaching reports.
+
+        INCREMENTAL with ``known`` ({student_id: {cv, sig}}, from
+        history.course_assess_known): a stored course version skips both
+        degree-plan calls, and the pre-A / coaching reports are skipped while
+        the resulted attempts match the stored signature (keep_* flags tell
+        persist_course_assess to carry the stored values over). An unchanged
+        student costs 2 requests instead of ~6.
         Returns {ok, by_student, counts} or {error[, need_portal]}."""
+        import json as _json
         from collections import Counter
         from src import course_assess as ca, learner360 as l3
         ai, lx = l3.ASSESS_HOSTS
@@ -3540,7 +3552,12 @@ class BrowserWorker:
             w, sid, pidm = t[0], t[1], t[2]
             cv_override = str(t[3]) if len(t) > 3 else ""
             rec = {"pidm": pidm}
-            if not w and cv_override:
+            k = (known or {}).get(str(sid).lstrip("0")) or {}
+            if k.get("cv") and not cv_override:
+                cv = rec["cv"] = k["cv"]
+                rec["keep_plan"] = True
+                counts["plan_reused"] += 1
+            elif not w and cv_override:
                 # Roster passer: no Learner360 GUID, but the caseload roster
                 # supplied the course version directly. Use it and skip the
                 # degree-plan calls (they key on the GUID) — we lose only
@@ -3574,11 +3591,30 @@ class BrowserWorker:
                         "a course page again and re-run. [open tabs: "
                         f"{self._open_page_hosts(ctx)}]", "need_portal": True,
                         "by_student": by, "counts": dict(counts)}
+            parsed = l3.parse_assessments(a.get("json")) \
+                if a.get("status") == 200 else {}
+            if rec.get("keep_plan") and w and not (parsed.get("oa")
+                                                   or parsed.get("preA")):
+                # The stored course version may be stale (re-enrolled in a
+                # newer version) — re-read the degree plan and try again.
+                v1 = l3.api(lpage, lheaders, "GET", l3.PLAN_V1_PATH + w)
+                cv2 = l3.course_version_from_plan(v1.get("json"), course) \
+                    if v1.get("status") == 200 else ""
+                if cv2 and cv2 != cv:
+                    cv = rec["cv"] = cv2
+                    k = {}                  # different version: fetch it all
+                    counts["plan_refreshed"] += 1
+                    a = self._portal_get(ai, ca.assessments_url(pidm, cv))
+                    parsed = l3.parse_assessments(a.get("json")) \
+                        if a.get("status") == 200 else {}
             if a.get("status") != 200:
                 counts[f"assessments:{a.get('status')}"] += 1
-                by[sid] = rec
+                if not k:               # known student: keep the stored row
+                    by[sid] = rec
                 continue
-            parsed = l3.parse_assessments(a.get("json"))
+            sig = ca.assess_sig(parsed)
+            old = k.get("sig") or {}
+            sig_ok = True
             rec["assessments"] = parsed
             counts["assessments"] += 1
             e = self._portal_get(lx, ca.engagement_url(pidm, cv))
@@ -3592,7 +3628,10 @@ class BrowserWorker:
             # this works for roster passers whose version-dependent OA feed
             # came back empty.
             codes = [c for c in [pre.get("code")] + extra_codes if c]
-            if codes:
+            if codes and k.get("sig") and old.get("preA") == sig["preA"]:
+                rec["keep_pre"] = True
+                counts["preA_unchanged"] += 1
+            elif codes:
                 for code in dict.fromkeys(codes):
                     p = self._portal_get(lx, ca.preA_url(pidm, code))
                     if p.get("status") == 200 and p.get("json"):
@@ -3605,13 +3644,23 @@ class BrowserWorker:
                 else:
                     counts["preA_report_empty"] += 1
             oa = parsed.get("oa") or {}
-            if oa.get("attempts") and oa.get("id"):
+            if oa.get("attempts") and oa.get("id") and k.get("sig") \
+                    and old.get("oa") == sig["oa"]:
+                rec["keep_coaching"] = True
+                counts["coaching_unchanged"] += 1
+            elif oa.get("attempts") and oa.get("id"):
                 c = self._portal_get(lx, ca.coaching_url(pidm, oa["id"], cv))
                 if c.get("status") == 200:
                     rec["coaching"] = ca.parse_coaching(c.get("json"))
                     counts["coaching"] += 1
                 else:
                     counts[f"coaching:{c.get('status')}"] += 1
+                    sig_ok = False      # retry the coaching next run
+            if sig_ok:
+                # A string, not a dict: readers of assessments_json skip
+                # non-dict entries (like the approval check's _checked_at).
+                rec["assessments"] = dict(parsed, _sig=_json.dumps(
+                    sig, separators=(",", ":")))
             by[sid] = rec
         return {"ok": True, "by_student": by, "counts": dict(counts)}
 

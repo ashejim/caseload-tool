@@ -90,7 +90,7 @@ def test_persist_and_load_course_assess():
                          "preA_items": items},
               "456": {"pidm": "8", "cv": "", "plan_history": {}}}
         r = history.persist_course_assess("c949", by, db_path=path)
-        assert r == {"students": 2, "items": 2, "responses": 3}
+        assert r == {"students": 2, "items": 2, "responses": 3, "kept_stored": 0}
         got = history.load_course_assess("C949", db_path=path)
         assert got["123"]["coaching"][0]["minutes"] == 95
         assert got["456"]["assessments"] == {}
@@ -103,7 +103,7 @@ def test_persist_and_load_course_assess():
                                 ).fetchone()[0] == 3
         finally:
             conn.close()
-        assert history.course_assess_recent("c949", db_path=path) == {"123", "456"}
+        assert history.course_assess_recent("c949", db_path=path) == {"123"}  # 456 stored empty → retried
         assert history.course_assess_recent("D502", db_path=path) == set()
         history.mark_course_assess_imported("C949", db_path=path)
         assert history.course_assess_last_import("c949", db_path=path)

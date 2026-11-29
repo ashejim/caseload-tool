@@ -1448,6 +1448,38 @@ def mark_l360_activity_imported(*, db_path=HISTORY_DB,
         conn.close()
 
 
+def _drop_failed_assess_fetches(course: str, by_student: dict,
+                                db_path=HISTORY_DB) -> tuple:
+    """Guard against a failed fetch wiping good data: a record whose
+    assessments feed came back missing/empty (portal fetch not 200, no course
+    version) is DROPPED when the stored row already has assessment data, so
+    INSERT OR REPLACE keeps the stored row instead of overwriting it with {}.
+    (2026-11-29: one import emptied 197 C949 rows this way.) Records for
+    students with no stored data still go through. → (by_student, kept)."""
+    failed = [str(s).lstrip("0") for s, d in (by_student or {}).items()
+              if d and not d.get("assessments")]
+    if not failed:
+        return by_student, 0
+    have = set()
+    conn = _connect(db_path)
+    try:
+        for i in range(0, len(failed), 500):
+            ch = failed[i:i + 500]
+            have.update(r[0] for r in conn.execute(
+                "SELECT student_id FROM course_assess WHERE course = ? AND "
+                f"student_id IN ({','.join('?' * len(ch))}) AND "
+                "assessments_json IS NOT NULL AND assessments_json NOT IN "
+                "('', '{}', 'null')", (course, *ch)))
+    finally:
+        conn.close()
+    if not have:
+        return by_student, 0
+    out = {s: d for s, d in by_student.items()
+           if not (d and not d.get("assessments")
+                   and str(s).lstrip("0") in have)}
+    return out, len(by_student) - len(out)
+
+
 def persist_course_assess(course: str, by_student: dict, *,
                           db_path=HISTORY_DB,
                           now: Optional[datetime] = None) -> dict:
@@ -1456,12 +1488,42 @@ def persist_course_assess(course: str, by_student: dict, *,
     _course_assess_fetch output). Returns counts."""
     ts = (now or datetime.now()).isoformat(timespec="seconds")
     c = str(course or "").strip().upper()
+    by_student, kept_stored = _drop_failed_assess_fetches(c, by_student,
+                                                          db_path)
     dumps = lambda o: json.dumps(o, separators=(",", ":"))  # noqa: E731
     rows, items, resps = [], {}, []
+    # Incremental import: keep_plan / keep_pre / keep_coaching = that part
+    # wasn't re-fetched (unchanged) — carry the stored values over.
+    old = {}
+    keep_ids = [str(s).lstrip("0") for s, d in (by_student or {}).items()
+                if d and (d.get("keep_plan") or d.get("keep_pre")
+                          or d.get("keep_coaching"))]
+    if keep_ids:
+        conn = _connect(db_path)
+        try:
+            for i in range(0, len(keep_ids), 500):
+                ch = keep_ids[i:i + 500]
+                for r in conn.execute(
+                        "SELECT student_id, plan_history_json, coaching_json, "
+                        "preA_report_code FROM course_assess WHERE course = ? "
+                        f"AND student_id IN ({','.join('?' * len(ch))})",
+                        (c, *ch)):
+                    old[r[0]] = r
+        finally:
+            conn.close()
     for sid, d in (by_student or {}).items():
         sid = str(sid).lstrip("0")
         if not sid or not d:
             continue
+        o = old.get(sid)
+        if o:
+            d = dict(d)
+            if d.get("keep_plan"):
+                d["plan_history"] = json.loads(o[1] or "{}")
+            if d.get("keep_coaching"):
+                d["coaching"] = json.loads(o[2] or "[]")
+            if d.get("keep_pre"):
+                d["preA_code"] = o[3] or ""
         rows.append((c, sid, d.get("pidm") or "", d.get("cv") or "",
                      dumps(d.get("assessments") or {}),
                      dumps(d.get("engagement") or {}),
@@ -1494,7 +1556,7 @@ def persist_course_assess(course: str, by_student: dict, *,
             conn.executemany("INSERT OR REPLACE INTO preA_response VALUES "
                              "(?,?,?,?,?,?,?,?,?,?)", resps)
         return {"students": len(rows), "items": len(items),
-                "responses": len(resps)}
+                "responses": len(resps), "kept_stored": kept_stored}
     finally:
         conn.close()
 
@@ -1666,17 +1728,53 @@ def load_course_assess(course: str, *, db_path=HISTORY_DB) -> dict:
         conn.close()
 
 
+def course_assess_known(course: str, *, db_path=HISTORY_DB) -> dict:
+    """What the incremental import already has per student: {student_id:
+    {cv, sig, passed}} — the stored course version, the "_sig" the last full
+    fetch recorded (None when absent, e.g. after the approval check rewrote
+    the attempts → that student gets a full fetch) and whether the OA is
+    passed. Read-only."""
+    c = str(course or "").strip().upper()
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT student_id, course_version, assessments_json FROM "
+            "course_assess WHERE course = ?", (c,)).fetchall()
+    finally:
+        conn.close()
+    out = {}
+    for sid, cv, aj in rows:
+        try:
+            a = json.loads(aj or "{}")
+        except ValueError:
+            a = {}
+        a = a if isinstance(a, dict) else {}
+        try:
+            sig = json.loads(a["_sig"]) if isinstance(a.get("_sig"), str) else None
+        except ValueError:
+            sig = None
+        oa = a.get("oa") if isinstance(a.get("oa"), dict) else {}
+        out[str(sid).lstrip("0")] = {
+            "cv": cv or "", "sig": sig,
+            "passed": any(isinstance(t, dict) and t.get("passed")
+                          for t in oa.get("attempts") or [])}
+    return out
+
+
 def course_assess_recent(course: str, days: float = 2, *,
                          db_path=HISTORY_DB) -> set:
     """Student ids whose ``course`` assessment data was stored within
-    ``days`` — so an interrupted import can resume where it stopped."""
+    ``days`` — so an interrupted import can resume where it stopped. Rows
+    stored EMPTY (a failed fetch) don't count, so the resume retries them."""
     from datetime import timedelta
     cut = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     conn = _connect(db_path)
     try:
         return {r[0] for r in conn.execute(
             "SELECT student_id FROM course_assess WHERE course = ? AND "
-            "updated_at >= ?", (str(course or "").strip().upper(), cut))}
+            "updated_at >= ? AND assessments_json IS NOT NULL AND "
+            "assessments_json NOT IN ('', '{}', 'null')",
+            (str(course or "").strip().upper(), cut))}
     finally:
         conn.close()
 

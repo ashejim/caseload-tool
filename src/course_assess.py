@@ -172,6 +172,23 @@ def parse_coaching(resp) -> list:
     return out
 
 
+def assess_sig(parsed) -> dict:
+    """What the heavy reports depend on, per kind: the RESULTED attempts
+    (number, pass, score, result date) of the pre-A and the OA. Scheduling and
+    approval changes don't alter the pre-A report or the coaching report, so
+    they're left out. The incremental import stores this (as a JSON string,
+    "_sig" in assessments_json) when it fetched those reports, and skips them
+    while it's unchanged."""
+    out = {}
+    for kind in ("preA", "oa"):
+        k = (parsed or {}).get(kind) if isinstance(parsed, dict) else None
+        out[kind] = [[t.get("n"), bool(t.get("passed")), str(t.get("score") or ""),
+                      str(t.get("result") or "")]
+                     for t in ((k or {}).get("attempts") or [])
+                     if isinstance(t, dict) and (t.get("result") or t.get("score"))]
+    return out
+
+
 def parse_plan_history(v2) -> dict:
     """Prior + transferred courses from degree plan v2 (None if absent):
     {completed: [{code, title, term, status, grade_date}], transfer: [codes],
