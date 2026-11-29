@@ -19,7 +19,9 @@ COHORT = {"C949": [{"student_id": "555", "owner": "CI One", "team": "CS Apps",
                     "wgu_id": "", "departed_at": "2026-11-07"}],
           "C769": []}
 ROSTER = [{"StudentID": "000555", "CourseCode": "C949", "Name": "Ann A",
-           "contactID": "003X", "CourseStatus": "Registered"},
+           "contactID": "003X", "CourseStatus": "Registered",
+           "StudentEmail": "ann@my.example.edu", "MentorName": "Pat PM",
+           "MentorEmail": "pat.pm@example.edu", "Icenddate": "2027-01-15"},
           {"StudentID": "000888", "CourseCode": "C769", "Name": "Bo B",
            "CourseMentor": "Me", "CourseStatus": "Registered",
            "Task1": "2026-10-01✓ (1)", "Task2": "2026-10-20⌛ (1)"},
@@ -118,15 +120,26 @@ def test_cohort_quick_view_renders():
                         pass
                     walk(c)
             walk(p.qv_body)
-            info = " | ".join(texts)
-            # Info (left/right columns) in qv_body; the Assessments box in the
-            # notes column (qv_notehead) so it isn't pushed below the info.
-            assert "CI One" in info and "Assessments" not in info
-            texts.clear()
-            walk(p.qv_notehead)
             joined = " | ".join(texts)
-            assert "Assessments · C949" in joined
+            # Like the live caseload view: info columns, then the Assessments
+            # box full width underneath (all in qv_body).
+            assert "CI One" in joined and "Assessments · C949" in joined
             assert "3 of 4 used" in joined
+            assert "2027-01-15" in joined                     # effective end (IC)
+            assert "Pat PM" in joined and "pat.pm@example.edu" in joined
+            # Clicking the student email composes with the PM + ACI CC'd.
+            opened = []
+            real_sf = launcher.os.startfile
+            launcher.os.startfile = lambda u: opened.append(u)
+            try:
+                p.app.settings = types.SimpleNamespace(cc_aci_offcaseload=True)
+                p.app._resolve_aci_email = lambda n: "ci.one@example.edu"
+                p._open_cohort_mailto(row)
+            finally:
+                launcher.os.startfile = real_sf
+            assert opened and opened[0].startswith("mailto:ann@my.example.edu?")
+            assert "pat.pm%40example.edu" in opened[0] and "ci.one%40example.edu" in opened[0]
+            assert "subject=C949" in opened[0]
             assert p.qv_name.cget("text") == "👥 Ann A"
             pa = next(r for r in rows if r["StudentID"] == "000888")
             p._show_cohort_quick_view(pa)

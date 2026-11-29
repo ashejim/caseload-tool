@@ -79,6 +79,14 @@ def build_rows(courses, cohort: dict, roster_rows: list,
                 "Program": m.get("program") or ro.get("ProgramName") or "",
                 "Momentum": m.get("momentum") or ro.get("Momentum") or "",
                 "TermEndDate": m.get("term_end") or ro.get("TermEndDate") or "",
+                # The operative deadline: an IC (incomplete) end date when
+                # there is one, else the term end — like the caseload's
+                # Effective End Date.
+                "Effective End Date": (str(ro.get("Icenddate") or "").strip()
+                                       or m.get("term_end")
+                                       or ro.get("TermEndDate") or ""),
+                "Program Mentor": ro.get("MentorName") or "",
+                "PM Email": ro.get("MentorEmail") or "",
                 "Course Status": ro.get("CourseStatus") or "",
                 "Last Activity": ro.get("LastAcademicActivityDate") or "",
                 "Days Since Course Contact": ro.get("DaysSinceLastCourseContact") or "",

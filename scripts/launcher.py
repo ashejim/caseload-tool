@@ -7561,7 +7561,8 @@ class CaseloadPanel:
             col.grid_columnconfigure(1, weight=1)
         wrap = 150 if two_col else (320 if not self._narrow else 180)
 
-        def line(parent, rr, label, key, *, copy=False, tel=False):
+        def line(parent, rr, label, key, *, copy=False, tel=False,
+                 mail=False):
             v = str(row.get(key) or "").strip()
             if not v:
                 return rr
@@ -7573,12 +7574,15 @@ class CaseloadPanel:
             vf.grid(row=rr, column=1, sticky="ew", pady=1)
             vf.grid_columnconfigure(2, weight=1)
             kw = ({"text_color": ("#1f6feb", "#58a6ff"), "cursor": "hand2"}
-                  if tel else {})
+                  if (tel or mail) else {})
             lbl = ctk.CTkLabel(vf, text=v, anchor="w", justify="left",
                                wraplength=wrap, font=ctk.CTkFont(size=12), **kw)
             lbl.grid(row=0, column=0, sticky="w")
             if tel:
                 lbl.bind("<Button-1>", lambda e, m=v: self._open_tel(m))
+            elif mail:
+                # Compose to the student, CC'ing their PM + assigned CI.
+                lbl.bind("<Button-1>", lambda e: self._open_cohort_mailto(row))
             if copy:
                 self._copy_icon_btn(vf, v).grid(row=0, column=1, padx=(4, 0))
             return rr + 1
@@ -7590,6 +7594,7 @@ class CaseloadPanel:
                                ("Team", "Team", False),
                                ("Program", "Program", False),
                                ("Momentum", "Momentum", False),
+                               ("Effective end", "Effective End Date", False),
                                ("Term end", "TermEndDate", False),
                                ("Status", "Course Status", False),
                                ("Last activity", "Last Activity", False),
@@ -7600,17 +7605,19 @@ class CaseloadPanel:
                      text_color=("gray45", "gray60")).grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 1))
         rR = line(right, 1, "Mobile", "MobilePhone", copy=True, tel=True)
-        rR = line(right, rR, "Email", "StudentEmail", copy=True)
+        rR = line(right, rR, "Email", "StudentEmail", copy=True, mail=True)
+        rR = line(right, rR, "PM", "Program Mentor")
+        rR = line(right, rR, "PM email", "PM Email", copy=True)
         tasks = [f"T{n}: {row[f'PA Task {n}']}" for n in range(1, 6)
                  if str(row.get(f"PA Task {n}") or "").strip()]
         if tasks:
             ctk.CTkLabel(full, text="Tasks:  " + "   ".join(tasks),
                          anchor="w", font=ctk.CTkFont(size=12)).grid(
                 row=0, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        # Assessments → the notes column (right pane when wide; below the
-        # info when narrow — both scroll).
-        self._qv_grid = self.qv_notehead
-        self._qv_assessments(0, str(row.get("StudentID") or ""),
+        # Assessments full width under the info — like the live caseload
+        # view (the info column scrolls when it's taller than the pane).
+        self._qv_grid = full
+        self._qv_assessments(1, str(row.get("StudentID") or ""),
                              fixed_course=str(row.get("_course") or ""))
         self._qv_grid = self.qv_body
         self._notes_hint()
@@ -7618,6 +7625,35 @@ class CaseloadPanel:
             self._ensure_detail_height()
         except Exception:
             pass
+
+    def _open_cohort_mailto(self, row: dict) -> None:
+        """Mail app to a course-cohort student (another CI's), CC'ing their
+        Program Mentor and assigned course instructor — like the off-caseload
+        email click. The ACI's email comes from the local directory (falls
+        back to the name; Outlook resolves it)."""
+        from urllib.parse import quote, urlencode
+        addr = str(row.get("StudentEmail") or "").strip()
+        if not addr:
+            return
+        ccs = []
+        pm = str(row.get("PM Email") or row.get("Program Mentor") or "").strip()
+        if pm:
+            ccs.append(self._mail_name_fix(pm))
+        aci = str(row.get("CourseMentor") or "").strip()
+        if aci and getattr(self.app.settings, "cc_aci_offcaseload", True):
+            ccs.append(self._mail_name_fix(self.app._resolve_aci_email(aci) or aci))
+        params = {}
+        course = str(row.get("CourseCode") or "").strip()
+        if course:
+            params["subject"] = course
+        if ccs:
+            params["cc"] = ",".join(ccs)
+        url = f"mailto:{addr}" + ("?" + urlencode(params, quote_via=quote)
+                                 if params else "")
+        try:
+            os.startfile(url)
+        except Exception as e:
+            self.app._append_log(f"Couldn't open mail app: {e}", error=True)
 
     # ---- Off-caseload mode (students NOT assigned to us) -----------------
     # Columns shown for off-caseload rows. Beyond Name + Contact id these fill
