@@ -3,6 +3,9 @@ browser_data/
 # Per-browser automation profiles (Settings ▸ Automation browser) — they hold
 # sign-in cookies; never commit.
 browser_data_*/
+# Local course study maps (scripts/build_study_map.py) — hold WGU assessment
+# item codes; never commit (public repo).
+study_maps/
 screenshots/
 .env
 __pycache__/

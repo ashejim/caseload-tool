@@ -71,6 +71,7 @@ SRC_MODULES = [
     "src.features",
     "src.column_groups",
     "src.prep_segments",
+    "src.study_plan",
 ]
 
 

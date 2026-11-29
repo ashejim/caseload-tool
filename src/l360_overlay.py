@@ -457,13 +457,23 @@ def build_snapshot(rows: list, step_cols: Optional[dict] = None,
     from src.dates import days_since
     topic_map = ex.get("prea_topics") or {}
 
+    missed_map = ex.get("prea_missed") or {}
+
     def _readiness(sid, course, a):
         if not prep_segments.rules_for(course):
             return []
         fd = ((a.get("pre") or {}).get("first") or {}).get("date") or ""
-        return prep_segments.readiness_lines(
+        lines = prep_segments.readiness_lines(
             course, a, (topic_map.get(course) or {}).get(sid),
             days_since_first_pre=days_since(fd) if fd else None)
+        missed = (missed_map.get(course) or {}).get(sid)
+        if missed:
+            from src import study_plan
+            acts = study_plan.plan(course, missed)
+            if acts:
+                lines.append(("Study focus (first pre-A misses): "
+                              + study_plan.focus_text(acts), "note"))
+        return lines
 
     for sid, ents in out.items():
         for e in ents:

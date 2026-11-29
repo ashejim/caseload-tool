@@ -8016,6 +8016,19 @@ class CaseloadPanel:
                 tabs.append("Tasks")
             if f["pre"]:
                 tabs.append("Pre-A")
+            # What to study, from the FIRST pre-A sitting (courses with a
+            # local study map — scripts/build_study_map.py).
+            from src import study_plan
+            self._qv_study_acts = []
+            if f["pre"] and study_plan.load_map(course):
+                try:
+                    self._qv_study_acts = study_plan.plan(
+                        course, history.prea_first_missed(course, [sid]).get(
+                            str(sid).lstrip("0")))
+                except Exception:
+                    self._qv_study_acts = []
+                if self._qv_study_acts:
+                    tabs.append("Study plan")
             if f["oa"]:
                 tabs += [f"OA {t.get('n')}" for t in (a or {}).get("attempts") or []]
             body = ctk.CTkFrame(holder, fg_color="transparent")
@@ -8060,6 +8073,43 @@ class CaseloadPanel:
     _READINESS_COLORS = {"ok": ("#135c32", "#7ddc9d"), "mid": ("#8a5a00", "#f0c060"),
                          "bad": ("#a12020", "#ff8a8a"), "note": ("gray40", "gray65")}
 
+    def _qv_study_plan_tab(self, body, acts: list) -> None:
+        """The Assessments box's Study plan tab: ordered actions from the
+        first pre-A sitting (src/study_plan) — topic, concepts, minutes,
+        clickable zyBook sections, practice problems. Concepts only — never
+        pre-A items or answers."""
+        import webbrowser
+        k = 0
+        ctk.CTkLabel(body, text=("From the FIRST pre-assessment sitting — easiest "
+                                 "first, then the biggest payoff per minute."),
+                     anchor="w", font=ctk.CTkFont(size=11),
+                     text_color=("gray40", "gray65")).grid(row=k, column=0, sticky="w")
+        k += 1
+        for i, a in enumerate(acts, start=1):
+            ctk.CTkLabel(body, text=f"{i}. {a['topic']}  (~{a['minutes']} min)",
+                         anchor="w", font=ctk.CTkFont(size=12, weight="bold")
+                         ).grid(row=k, column=0, sticky="w", pady=(6, 0))
+            k += 1
+            if a["concepts"]:
+                ctk.CTkLabel(body, text="Ideas: " + "; ".join(a["concepts"]),
+                             anchor="w", justify="left", wraplength=520,
+                             font=ctk.CTkFont(size=12)).grid(row=k, column=0, sticky="w")
+                k += 1
+            for r in a["reading"]:
+                lk = ctk.CTkLabel(body, text="📖 " + r["label"], anchor="w",
+                                  text_color=("#1f6feb", "#58a6ff"), cursor="hand2",
+                                  font=ctk.CTkFont(size=12))
+                lk.grid(row=k, column=0, sticky="w", padx=(12, 0))
+                lk.bind("<Button-1>", lambda e, u=r["url"]: webbrowser.open(u))
+                k += 1
+            for pr in a["practice"][:2]:
+                ctk.CTkLabel(body, text="✎ Practice: " + pr, anchor="w",
+                             justify="left", wraplength=500,
+                             font=ctk.CTkFont(size=11),
+                             text_color=("gray35", "gray70")).grid(
+                    row=k, column=0, sticky="w", padx=(12, 0))
+                k += 1
+
     def _qv_assess_body(self, body, tab: str, a: dict, f: dict, row, course,
                         sid: str = ""):
         """One tab of the Assessments box (see _qv_assessments)."""
@@ -8085,6 +8135,9 @@ class CaseloadPanel:
             k += 1
             if tab == "Tasks":
                 return
+        if tab == "Study plan":
+            self._qv_study_plan_tab(body, getattr(self, "_qv_study_acts", []))
+            return
         if tab == "Summary":
             # Readiness block (rule courses, e.g. C949): prep segment +
             # guidance + the best evidence available (src/prep_segments).
@@ -8103,6 +8156,12 @@ class CaseloadPanel:
                         course, a, _topics,
                         days_since_first_pre=days_since(_fd) if _fd else None):
                     add(_t, color=self._READINESS_COLORS.get(_lvl))
+            _acts = getattr(self, "_qv_study_acts", [])
+            if _acts:
+                from src import study_plan
+                add("Study focus (first pre-A misses): "
+                    + study_plan.focus_text(_acts) + "  → Study plan tab",
+                    color=self._READINESS_COLORS["note"])
             if f["oa"]:
                 add("OA: " + ("passed" if oa.get("passed") else
                               f"{oa.get('used', 0)} of {oa.get('max', 4)} used"))
@@ -10903,6 +10962,10 @@ class App:
                         _c: history.prea_first_topic_pct(
                             _c, list((_r.get("key_topics") or {}).values()), _all)
                         for _c, _r in _ps.COURSE_RULES.items()}
+                    from src import study_plan as _sp
+                    ex["prea_missed"] = {
+                        _c: history.prea_first_missed(_c, _all)
+                        for _c in _ps.COURSE_RULES if _sp.load_map(_c)}
                     # Caseload-browser fields for the panel's ⚙ Fields picker
                     # (stays app-side; only chosen values go to the page).
                     import json as _json
@@ -20158,7 +20221,14 @@ class App:
             assess_map = {}
         # First-sitting % on each rule course's key pre-A topics (C949:
         # recursion + Big-O), for the topic columns / prep segment.
-        from src import prep_segments
+        from src import prep_segments, study_plan
+        missed_map: dict = {}
+        for _c in prep_segments.COURSE_RULES:
+            if study_plan.load_map(_c):
+                try:
+                    missed_map[_c] = history.prea_first_missed(_c, _ids)
+                except Exception:
+                    missed_map[_c] = {}
         topic_map: dict = {}
         for _c, _rules in prep_segments.COURSE_RULES.items():
             try:
@@ -20224,6 +20294,12 @@ class App:
                 r, (assess_map.get(sid.lstrip("0")) or {}).get(course.upper()),
                 course=course, topics=(topic_map.get(course.upper()) or {}).get(
                     sid.lstrip("0")))
+            # What to study (first pre-A sitting misses → study map).
+            _acts = (study_plan.plan(course, (missed_map.get(course.upper()) or {})
+                                     .get(sid.lstrip("0")))
+                     if course.upper() in missed_map else [])
+            r["StudyFocus"] = study_plan.focus_text(_acts)
+            r["StudyReading"] = study_plan.reading_text(_acts)
             # Plan first: the Signals summary reads LastCourseInTerm.
             self._apply_plan_columns(r, plan_map.get(sid.lstrip("0")), course)
             self._apply_signal_columns(r, eg)
@@ -21093,6 +21169,10 @@ class App:
             "pm_name": _capitalize_name(_first("MentorName", "Program Mentor")),
             "pm_email": caseload_csv.first_present_value(row, caseload_csv.PM_EMAIL_COLS),
             "program_name": _first("ProgramName", "Program Name"),
+            # What to study (src/study_plan) — plain text; blank where the
+            # course has no study map or the student missed nothing.
+            "study_focus": _first("StudyFocus", "Study Focus"),
+            "study_reading": _first("StudyReading", "Study Reading"),
         }
 
     def _offcaseload_open_context(self) -> Optional[dict]:

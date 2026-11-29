@@ -129,6 +129,12 @@ DISPLAY_TO_CSV: dict[str, str] = {
     # OA prep segment (src/prep_segments: C949 prep plan) — 1A / 1B / 2A–2C /
     # OA fail near|far / Heading to 4th / Passed …; blank for other courses.
     "Prep Segment": "PrepSegment",
+    # What to study (src/study_plan, from the FIRST pre-A sitting's misses +
+    # the course's local study map): top topics with concepts, and their
+    # main zyBook sections. Also the {{study_focus}} / {{study_reading}}
+    # email variables.
+    "Study Focus": "StudyFocus",
+    "Study Reading": "StudyReading",
     # (The program mentor's EMAIL from Learner360 fills "ProgramMentorEmail",
     # one of PM_EMAIL_COLS, so the CC-the-PM paths pick it up.)
 }

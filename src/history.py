@@ -1499,6 +1499,34 @@ def persist_course_assess(course: str, by_student: dict, *,
         conn.close()
 
 
+def prea_first_missed(course: str, student_ids=None, *,
+                      db_path=HISTORY_DB) -> dict:
+    """Item codes each student MISSED in their FIRST stored pre-assessment
+    sitting: {student id w/o leading zeros: [item_code, …]} (students with no
+    misses are absent). Read-only. Feeds src/study_plan."""
+    want = None if student_ids is None else {
+        str(s).lstrip("0") for s in student_ids if str(s).strip()}
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT student_id, attempt_n, item_code, correct FROM preA_response "
+            "WHERE course = ?", (str(course).upper(),)).fetchall()
+    finally:
+        conn.close()
+    first: dict = {}
+    for sid, n, _c, _ok in rows:
+        sid = str(sid).lstrip("0")
+        if (want is None or sid in want) and n is not None and (
+                sid not in first or n < first[sid]):
+            first[sid] = n
+    out: dict = {}
+    for sid, n, code, ok in rows:
+        sid = str(sid).lstrip("0")
+        if first.get(sid) == n and not ok:
+            out.setdefault(sid, []).append(code)
+    return out
+
+
 def prea_first_topic_pct(course: str, topics, student_ids=None, *,
                          db_path=HISTORY_DB) -> dict:
     """% correct on the given pre-A topics in each student's FIRST stored
