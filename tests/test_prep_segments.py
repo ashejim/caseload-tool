@@ -110,6 +110,20 @@ def test_c949_caseload_columns():
     assert caseload_csv.display_for_column("PrepSegment") == "Prep Segment"
 
 
+def test_segment_steps_report_not_now():
+    from src import success_path as sp
+    from src.scenarios import PathStep
+    steps = [PathStep(id="s1", description="1A step", action="a",
+                      gate=[{"column": "Prep Segment", "op": "is", "value": "1A"}],
+                      skip_when=[]),
+             PathStep(id="s2", description="2C step", action="b",
+                      gate=[{"column": "Prep Segment", "op": "is", "value": "2C"}],
+                      skip_when=[])]
+    res = sp.compute_steps(steps, {"PrepSegment": "2C"}, [], {})
+    assert [r["status"] for r in res] == ["blocked", "due"] and res[1]["is_next"]
+    assert res[0]["gated"] and res[0]["gate_text"] == "Prep Segment is 1A"
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

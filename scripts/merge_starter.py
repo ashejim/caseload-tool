@@ -1,0 +1,106 @@
+"""Merge a "starter" YAML (actions + an action group + a success path) into
+your scenarios.yaml — e.g. the C949 starter (docs_private/c949_starter.yaml).
+
+Only ADDS: actions whose name already exists, and a success path for a course
+that already has one, are left untouched (reported). Run with CaseloadNotes
+CLOSED — it refuses while the app holds its single-instance lock, so the app
+can't overwrite the merge on its next save. scenarios.yaml is backed up first.
+
+Usage:  .venv\\Scripts\\python.exe scripts\\merge_starter.py docs_private\\c949_starter.yaml
+"""
+import shutil
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+
+def app_is_running() -> bool:
+    """True when CaseloadNotes holds its single-instance lock."""
+    try:
+        import msvcrt
+    except ImportError:
+        return False
+    from src.config import CASELOAD_CSV_PATH
+    lock = CASELOAD_CSV_PATH.parent / "launcher.lock"
+    if not lock.exists():
+        return False
+    with open(lock, "a+") as fh:
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            return False
+        except OSError:
+            return True
+
+
+def merge(doc: dict, starter: dict) -> list:
+    """Merge ``starter`` into ``doc`` in place; → log lines."""
+    log = []
+    scen = doc.setdefault("scenarios", {}) or {}
+    doc["scenarios"] = scen
+    added = []
+    for name, cfg in (starter.get("scenarios") or {}).items():
+        if name in scen:
+            log.append(f"  kept existing action: {name}")
+            continue
+        scen[name] = cfg
+        added.append(name)
+    log.append(f"  actions added: {len(added)}")
+    g = starter.get("group") or {}
+    if g.get("name"):
+        groups = doc.setdefault("groups", []) or []
+        doc["groups"] = groups
+        hit = next((x for x in groups if x.get("name") == g["name"]), None)
+        if hit is None:
+            hit = {"name": g["name"], "color": g.get("color", "#6b7280"),
+                   "scenarios": []}
+            groups.append(hit)
+            log.append(f"  group added: {g['name']}")
+        names = list(starter.get("scenarios") or {})
+        for n in names:
+            if n not in (hit.get("scenarios") or []):
+                hit.setdefault("scenarios", []).append(n)
+    sp = starter.get("success_path") or {}
+    course = str(sp.get("course") or "").upper()
+    if course:
+        paths = doc.setdefault("success_paths", {}) or {}
+        doc["success_paths"] = paths
+        if course in paths:
+            log.append(f"  kept existing success path for {course}")
+        else:
+            paths[course] = {"fields": sp.get("fields") or [],
+                             "steps": sp.get("steps") or []}
+            log.append(f"  success path added for {course} "
+                       f"({len(paths[course]['steps'])} steps)")
+    return log
+
+
+def main(argv) -> int:
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    starter_path = Path(argv[1])
+    if app_is_running():
+        print("CaseloadNotes is running — close it first, then run this again.")
+        return 1
+    from src.config import SCENARIOS_YAML
+    target = Path(SCENARIOS_YAML)
+    starter = yaml.safe_load(starter_path.read_text(encoding="utf-8")) or {}
+    doc = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    backup = target.with_name(f"{target.name}.bak-{datetime.now():%Y%m%d-%H%M%S}")
+    shutil.copy2(target, backup)
+    log = merge(doc, starter)
+    target.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True),
+                      encoding="utf-8")
+    print(f"Merged {starter_path.name} into {target.name} (backup: {backup.name})")
+    print("\n".join(log))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

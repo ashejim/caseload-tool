@@ -398,6 +398,12 @@ def compute_steps(steps, row, events, fields=None, *, today=None) -> list:
             "status": status,
             "auto_skipped": auto,
             "is_next": is_next,
+            # Why a Blocked step is blocked: its own condition doesn't match
+            # ("not now" — e.g. a segment step) vs an earlier step not done.
+            "gated": bool(step.gate),
+            "gate_text": "; ".join(
+                f"{g.get('column', '')} {g.get('op', '')} {g.get('value', '')}".strip()
+                for g in (step.gate or []) if isinstance(g, dict)),
         })
         prev_satisfied = status in (STATUS_DONE, STATUS_SKIPPED)
     return out

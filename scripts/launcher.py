@@ -5250,6 +5250,8 @@ class CaseloadPanel:
             label = st["description"]
             if st["status"] == "skipped":
                 label += "  (skipped)"
+            if st["status"] == "blocked" and st.get("gated"):
+                glyph, dim = "·", True       # not now (its condition) — muted
             tl = ctk.CTkLabel(
                 rowf, text=label, anchor="w", justify="left", wraplength=188,
                 font=ctk.CTkFont(size=12,
@@ -5286,7 +5288,9 @@ class CaseloadPanel:
         return {
             sp.STATUS_DUE: ("Recommended next action" if st.get("is_next")
                             else "Due — ready to act"),
-            sp.STATUS_BLOCKED: "Blocked — an earlier step isn't done yet",
+            sp.STATUS_BLOCKED: (f"Not now — applies when {st['gate_text']}"
+                                if st.get("gated") else
+                                "Blocked — an earlier step isn't done yet"),
             sp.STATUS_DONE: "Done",
             sp.STATUS_SKIPPED: "Skipped",
         }.get(status, "")
