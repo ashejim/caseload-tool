@@ -320,6 +320,14 @@ _OVERLAY_JS = r"""
   const hideRules = new Map();          // table id → [hidden native fields]
   const hideStyle = document.createElement('style');
   hideStyle.setAttribute('data-cn', 'hide');
+  // Alternating row shading (and a hover tint) on lists the overlay manages,
+  // so rows are easy to tell apart — positional CSS, so it follows sorting
+  // and paging; removed with the overlay.
+  const zebraStyle = document.createElement('style');
+  zebraStyle.setAttribute('data-cn', 'zebra');
+  zebraStyle.textContent =
+    'table[data-cn-zebra] > tbody > tr:nth-child(even) > td { background-color: #f3f6fa !important; } '
+    + 'table[data-cn-zebra] > tbody > tr:hover > td { background-color: #e6edf7 !important; }';
 
   // Learner360's own columns in a header row: [{f: field, label, th}].
   function nativeCols(hr) {
@@ -410,6 +418,12 @@ _OVERLAY_JS = r"""
     const natives = hr ? nativeCols(hr) : [];
     const byF = Object.fromEntries(natives.map(n => [n.f, n]));
     if (natives.length) S.nativeCat = natives.slice(1).map(n => ['L360:' + n.f, n.label]);
+    if (show) {
+      table.setAttribute('data-cn-zebra', '');
+      if (!zebraStyle.isConnected) (document.head || document.documentElement).appendChild(zebraStyle);
+    } else {
+      table.removeAttribute('data-cn-zebra');
+    }
     const moved = new Set(cols.filter(c => c[0].startsWith('L360:')).map(c => c[0].slice(5)));
     applyHide(table, show ? natives.slice(1).filter(n => hide || moved.has(n.f)).map(n => n.f) : []);
     const front = show && (hide || moved.size > 0);

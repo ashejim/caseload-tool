@@ -1164,6 +1164,33 @@ def test_click_header_sorts_this_page():
         b.close()
 
 
+def test_alternating_row_shading():
+    from playwright.sync_api import sync_playwright
+    snap = l360_overlay.build_snapshot(ROWS, STEPS, version=3, list_cols=["@oa"])
+    with sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except Exception:
+            b = p.chromium.launch(channel="msedge")
+        ctx = b.new_context()
+        ctx.add_init_script(OVERLAY_JS)
+        ctx.route("https://learner360.wgu.edu/**",
+                  lambda r: r.fulfill(status=200, content_type="text/html", body=MAT_PAGE))
+        pg = ctx.new_page()
+        pg.goto("https://learner360.wgu.edu/caseload")
+        pg.evaluate("d => window.__cnOverlay.setData(d)", snap)
+        pg.wait_for_timeout(400)
+        bg = """() => [...document.querySelectorAll('#b tr')].map(tr =>
+            getComputedStyle(tr.cells[1]).backgroundColor)"""
+        first, second = pg.evaluate(bg)
+        assert second == "rgb(243, 246, 250)" and first != second, (first, second)
+        pg.evaluate("() => document.querySelector('[data-cn=pill]').shadowRoot.querySelector('.pill').click()")
+        pg.wait_for_timeout(300)
+        assert pg.evaluate("() => document.querySelector('table').hasAttribute('data-cn-zebra')") is False
+        assert len(set(pg.evaluate(bg))) == 1                  # stripes gone
+        b.close()
+
+
 def test_pronoun_edit_round_trip():
     import types
     from playwright.sync_api import sync_playwright

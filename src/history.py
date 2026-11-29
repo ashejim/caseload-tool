@@ -1906,7 +1906,9 @@ def course_watch_targets(course: str, *, cap: int = 100,
             a = {}
         soon = False
         for kind in a.values():
-            for at in (kind or {}).get("attempts") or []:
+            if not isinstance(kind, dict):
+                continue            # e.g. the approval check's "_checked_at"
+            for at in kind.get("attempts") or []:
                 if at.get("result"):
                     continue
                 sch = str(at.get("scheduled") or "")[:10]

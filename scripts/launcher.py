@@ -6512,6 +6512,9 @@ class CaseloadPanel:
                 q.lower().strip() in ("l360assess", "1360assess"):
             parts = q.split(":", 1)[1].split() if ":" in q else []
             low = [p.lower() for p in parts]
+            if "cancel" in low or "stop" in low:
+                self.app._cancel_course_assess()
+                return "break"
             _kw = ("dry", "all", "passers", "archive", "roster")
             course = next((p.upper() for p in parts
                            if p.lower() not in _kw), "C949")
@@ -14262,9 +14265,29 @@ class App:
         self._cabg_step()
         return True
 
+    def _cancel_course_assess(self) -> None:
+        """`l360assess: cancel` — stop the running course-assessment import
+        after the current batch (already-imported students stay stored;
+        `l360assess: <course>` resumes, skipping recent ones)."""
+        st = getattr(self, "_cabg", None)
+        if not st:
+            self._append_log("No course-assessment import is running.")
+            return
+        st["cancelled"] = True
+        self._append_log(f"{st['course']} assessments: stopping after the "
+                         f"current batch ({st['i']} of {len(st['targets'])} "
+                         "done)…")
+
     def _cabg_step(self) -> None:
         st = getattr(self, "_cabg", None)
         if not st:
+            return
+        if st.get("cancelled"):
+            self._cabg = None
+            _run_on_finish(self.root, st)
+            self._append_log(f"⏹ {st['course']} assessments cancelled after "
+                             f"{st['i']} of {len(st['targets'])} students — "
+                             f"type l360assess: {st['course']} to resume.")
             return
         if st["i"] >= len(st["targets"]):
             self._cabg = None

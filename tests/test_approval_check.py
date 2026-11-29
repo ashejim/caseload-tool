@@ -146,6 +146,28 @@ def test_app_job_updates_and_logs_counts_only():
         L.history.approval_check_targets, L.history.update_course_assess_attempts = real_t, real_u
 
 
+def test_course_watch_targets_tolerates_checked_at_stamp():
+    """Regression: the approval check stores a "_checked_at" string inside
+    assessments_json; course_watch_targets iterated every entry as a dict and
+    crashed ('str' object has no attribute 'get') — C949's course watch."""
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        _seed(path, dt(2026, 11, 18, 8, 0))
+        history.upsert_l360_cohort("C949", [
+            {"student_id": "111", "wgu_id": "U1", "pidm": "77", "owner": "X"},
+            {"student_id": "222", "wgu_id": "U2", "pidm": "77", "owner": "X"}],
+            db_path=path, now=dt(2026, 11, 18, 8, 0))
+        history.update_course_assess_attempts(
+            "C949", {"111": {"oa": {"attempts": [FAIL, REQ]}}},
+            db_path=path, now=dt(2026, 11, 18, 9, 0))
+        t = history.course_watch_targets("C949", db_path=path,
+                                         today=dt(2026, 11, 29, 9, 0))
+        assert [x[1] for x in t["near"]] == ["111"]          # pending approval
+    finally:
+        os.remove(path)
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

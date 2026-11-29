@@ -53,6 +53,21 @@ def test_stuck_watch_is_cleared_and_restarted():
     assert a._cw["courses"] == ["C949", "C769"] and started == [True]
 
 
+def test_course_assess_cancel_stops_between_batches():
+    L, a, logs, started = _app()
+    finished = []
+    a.root = types.SimpleNamespace(after=lambda ms, fn=None: fn() if fn else None)
+    a._cabg = {"course": "C949", "targets": list(range(883)), "i": 9,
+               "on_finish": lambda: finished.append(True)}
+    L.App._cancel_course_assess(a)
+    assert a._cabg["cancelled"] and "9 of 883" in logs[-1]
+    L.App._cabg_step(a)
+    assert a._cabg is None and finished == [True]
+    assert "cancelled after 9 of 883" in logs[-1] and "l360assess: C949" in logs[-1]
+    L.App._cancel_course_assess(a)
+    assert logs[-1] == "No course-assessment import is running."
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
