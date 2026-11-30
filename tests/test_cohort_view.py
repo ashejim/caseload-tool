@@ -138,7 +138,7 @@ def test_cohort_quick_view_renders():
             finally:
                 launcher.os.startfile = real_sf
             assert opened and opened[0].startswith("mailto:ann@my.example.edu?")
-            assert "pat.pm%40example.edu" in opened[0] and "ci.one%40example.edu" in opened[0]
+            assert "cc=pat.pm@example.edu;ci.one@example.edu" in opened[0]
             assert "subject=C949" in opened[0]
             assert "body=Hi%20Ann%2C%0D%0A%0D%0A" in opened[0]     # greeting
             assert p.qv_name.cget("text") == "👥 Ann A"

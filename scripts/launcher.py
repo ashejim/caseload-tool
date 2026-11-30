@@ -5612,7 +5612,7 @@ class CaseloadPanel:
                 params["body"] = self._mail_greeting(greet)
         url = f"mailto:{addr}"
         if params:
-            url += "?" + urlencode(params, quote_via=quote)
+            url += "?" + urlencode(params, quote_via=quote, safe=";@")
         try:
             os.startfile(url)
         except Exception as e:
@@ -5665,14 +5665,14 @@ class CaseloadPanel:
         if course:
             params["subject"] = course
         if ccs:
-            params["cc"] = ",".join(ccs)
+            params["cc"] = ";".join(ccs)   # Outlook separates recipients with ;
         greet = self._mail_greeting(ctx.get("preferred_name")
                                     or ctx.get("first_name") or "")
         if greet:
             params["body"] = greet
         url = f"mailto:{addr}"
         if params:
-            url += "?" + urlencode(params, quote_via=quote)
+            url += "?" + urlencode(params, quote_via=quote, safe=";@")
         try:
             os.startfile(url)
         except Exception as e:
@@ -7676,11 +7676,11 @@ class CaseloadPanel:
         if course:
             params["subject"] = course
         if ccs:
-            params["cc"] = ",".join(ccs)
+            params["cc"] = ";".join(ccs)   # Outlook separates recipients with ;
         greet = self._mail_greeting(str(row.get("Name") or ""))
         if greet:
             params["body"] = greet
-        url = f"mailto:{addr}" + ("?" + urlencode(params, quote_via=quote)
+        url = f"mailto:{addr}" + ("?" + urlencode(params, quote_via=quote, safe=";@")
                                  if params else "")
         try:
             os.startfile(url)
