@@ -140,6 +140,7 @@ def test_cohort_quick_view_renders():
             assert opened and opened[0].startswith("mailto:ann@my.example.edu?")
             assert "pat.pm%40example.edu" in opened[0] and "ci.one%40example.edu" in opened[0]
             assert "subject=C949" in opened[0]
+            assert "body=Hi%20Ann%2C%0D%0A%0D%0A" in opened[0]     # greeting
             assert p.qv_name.cget("text") == "👥 Ann A"
             pa = next(r for r in rows if r["StudentID"] == "000888")
             p._show_cohort_quick_view(pa)
@@ -169,6 +170,14 @@ def test_review_notes_for_cohort_student_deep_links_by_contact_id():
         show_notes_loading=lambda label: None)
     launcher.App._review_notes(app, "000123", "Ann", panel)
     assert calls == [("all", "000123", "003COHORT")], calls
+
+
+def test_mail_greeting():
+    from scripts import launcher
+    g = launcher.CaseloadPanel._mail_greeting
+    assert g("Ann") == "Hi Ann,\r\n\r\n"
+    assert g("ann smith") == g("Smith, Ann") == g("ANN") == "Hi Ann,\r\n\r\n"
+    assert g("DeShawn") == "Hi DeShawn,\r\n\r\n" and g("") == g("  ") == ""
 
 
 def main():

@@ -5604,6 +5604,12 @@ class CaseloadPanel:
                 pm_cc = pm_name
             if pm_cc:
                 params["cc"] = pm_cc
+            try:
+                greet = self.app._ctx_from_csv_row(row).get("preferred_name", "")
+            except Exception:
+                greet = ""
+            if greet:
+                params["body"] = self._mail_greeting(greet)
         url = f"mailto:{addr}"
         if params:
             url += "?" + urlencode(params, quote_via=quote)
@@ -5611,6 +5617,18 @@ class CaseloadPanel:
             os.startfile(url)
         except Exception as e:
             self.app._append_log(f"Couldn't open mail app: {e}", error=True)
+
+    @staticmethod
+    def _mail_greeting(name: str) -> str:
+        """'Hi Ann,' + a blank line, opening an email-click compose (the mail
+        app adds its signature below). Takes a preferred / first name, or a
+        full name whose first word is used ('Last, First' handled)."""
+        n = (name or "").strip()
+        if "," in n:
+            n = n.split(",", 1)[1].strip()
+        n = n.split(" ")[0] if n else ""
+        n = n.capitalize() if n.islower() or n.isupper() else n
+        return f"Hi {n},\r\n\r\n" if n else ""
 
     @staticmethod
     def _mail_name_fix(s: str) -> str:
@@ -5648,6 +5666,10 @@ class CaseloadPanel:
             params["subject"] = course
         if ccs:
             params["cc"] = ",".join(ccs)
+        greet = self._mail_greeting(ctx.get("preferred_name")
+                                    or ctx.get("first_name") or "")
+        if greet:
+            params["body"] = greet
         url = f"mailto:{addr}"
         if params:
             url += "?" + urlencode(params, quote_via=quote)
@@ -7655,6 +7677,9 @@ class CaseloadPanel:
             params["subject"] = course
         if ccs:
             params["cc"] = ",".join(ccs)
+        greet = self._mail_greeting(str(row.get("Name") or ""))
+        if greet:
+            params["body"] = greet
         url = f"mailto:{addr}" + ("?" + urlencode(params, quote_via=quote)
                                  if params else "")
         try:
