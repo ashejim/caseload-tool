@@ -42,18 +42,24 @@ def app_is_running() -> bool:
 
 
 def merge(doc: dict, starter: dict) -> list:
-    """Merge ``starter`` into ``doc`` in place; → log lines."""
+    """Merge ``starter`` into ``doc`` in place; → log lines. Adds only,
+    except what the starter explicitly lists: ``replace_scenarios: [names]``
+    (revised actions overwrite the existing ones) and ``replace_success_path:
+    true`` (the course's path is replaced)."""
     log = []
     scen = doc.setdefault("scenarios", {}) or {}
     doc["scenarios"] = scen
-    added = []
+    added, replaced = [], []
+    repl = set(starter.get("replace_scenarios") or [])
     for name, cfg in (starter.get("scenarios") or {}).items():
-        if name in scen:
+        if name in scen and name not in repl:
             log.append(f"  kept existing action: {name}")
             continue
+        (replaced if name in scen else added).append(name)
         scen[name] = cfg
-        added.append(name)
     log.append(f"  actions added: {len(added)}")
+    if replaced:
+        log.append(f"  actions replaced: {len(replaced)} ({', '.join(replaced)})")
     g = starter.get("group") or {}
     if g.get("name"):
         groups = doc.setdefault("groups", []) or []
@@ -73,12 +79,15 @@ def merge(doc: dict, starter: dict) -> list:
     if course:
         paths = doc.setdefault("success_paths", {}) or {}
         doc["success_paths"] = paths
-        if course in paths:
+        if course in paths and not starter.get("replace_success_path"):
             log.append(f"  kept existing success path for {course}")
         else:
+            verb = "replaced" if course in paths else "added"
             paths[course] = {"fields": sp.get("fields") or [],
-                             "steps": sp.get("steps") or []}
-            log.append(f"  success path added for {course} "
+                             "steps": sp.get("steps") or [],
+                             **({"params": sp["params"]} if sp.get("params")
+                                else {})}
+            log.append(f"  success path {verb} for {course} "
                        f"({len(paths[course]['steps'])} steps)")
     return log
 

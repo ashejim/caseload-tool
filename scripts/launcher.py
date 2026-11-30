@@ -5276,7 +5276,71 @@ class CaseloadPanel:
                        lambda e, s=st: self._open_step_menu(s, e))
                 if tip:
                     _attach_tooltip(w, tip)
+        # Path fields (Form P score, live appointment, …): click to edit;
+        # checkboxes toggle. They feed the step gates and the approval
+        # suggestion.
+        if getattr(path, "fields", None) and sid:
+            r0 = len(computed) + 1
+            ctk.CTkLabel(
+                frame, text="Fields", anchor="w",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=("gray35", "gray70"),
+            ).grid(row=r0, column=0, sticky="ew", padx=8, pady=(6, 0))
+            for j, pf in enumerate(path.fields, start=r0 + 1):
+                val = str((fields or {}).get(pf.name) or "")
+                if pf.type == "checkbox":
+                    shown = "☑" if val else "☐"
+                else:
+                    shown = val or "—"
+                fl = ctk.CTkLabel(
+                    frame, text=f"{pf.label}:  {shown}", anchor="w",
+                    justify="left", wraplength=230, cursor="hand2",
+                    font=ctk.CTkFont(size=12),
+                    text_color=(("gray20", "gray90") if val
+                                else ("gray50", "gray55")))
+                fl.grid(row=j, column=0, sticky="ew", padx=14, pady=0)
+                fl.bind("<Button-1>", lambda e, f=pf, v=val:
+                        self._edit_path_field(sid, course, f, v))
+                _attach_tooltip(fl, "Click to edit" if pf.type != "checkbox"
+                                else "Click to tick / untick")
+            ctk.CTkLabel(frame, text="", height=4).grid(
+                row=r0 + len(path.fields) + 1, column=0)
         frame.grid()
+
+    def _edit_path_field(self, sid: str, course: str, pf, current: str) -> None:
+        """Edit one success-path field for the shown student (checkbox =
+        toggle; else a small prompt, validated by type), then re-render."""
+        from src import success_path as sp
+        if pf.type == "checkbox":
+            new = "" if current else "true"
+        else:
+            from tkinter import simpledialog
+            hint = {"date": " (YYYY-MM-DD, MM/DD/YYYY or 'today')",
+                    "number": " (a number)"}.get(pf.type, "")
+            raw = simpledialog.askstring(
+                "Success Path", f"{pf.label}{hint} — blank clears:",
+                initialvalue=current, parent=self.frame)
+            if raw is None:
+                return
+            ok, new = sp.normalize_field_value(pf.type, raw)
+            if not ok:
+                self.app._append_log(f"{pf.label}: {new}", error=True)
+                return
+        try:
+            if new:
+                sp.set_field(sid, course, pf.name, new)
+            else:
+                sp.clear_field(sid, course, pf.name)
+        except Exception:
+            pass
+        self.app._append_log(f"Success Path: {pf.label} = {new or '(cleared)'} "
+                             f"({course}).")
+        row = getattr(self, "_qv_row", None)
+        if row:
+            try:
+                self._render_success_path(row)
+            except Exception:
+                pass
 
     def _sp_step_tooltip(self, st: dict, detail) -> str:
         """Hover text for a Success Path step: when its status was last set and
@@ -21272,6 +21336,12 @@ class App:
             # Band pass-rate sentence (src/prep_segments.rate_line) — blank
             # below show_rate_from, after an OA, or for other courses.
             "prea_rate_line": _first("PreARateLine"),
+            # OA pass email: a persistence line when the pass took 2+ attempts.
+            "oa_pass_persistence": (
+                "Passing after more than one attempt takes real persistence — "
+                "well done for sticking with it."
+                if str(_first("OAUsed")).isdigit() and int(_first("OAUsed")) >= 2
+                else ""),
         }
 
     def _offcaseload_open_context(self) -> Optional[dict]:
@@ -29129,11 +29199,15 @@ class App:
             except Exception:
                 current = {}
             changed = []
-            for step in path.steps:
-                if (step.action or "").strip() != name:
-                    continue
-                if current.get(step.id) == success_path_store.EVENT_COMPLETED:
-                    continue   # already done — don't append a duplicate event
+            hits = [s for s in path.steps if (s.action or "").strip() == name
+                    and current.get(s.id) != success_path_store.EVENT_COMPLETED]
+            if len(hits) > 1:
+                # One action on several steps (e.g. OA fail #1 / #2 near):
+                # mark only the step(s) Due for this student right now.
+                due = self._due_step_ids(sid, course, path)
+                if due & {s.id for s in hits}:
+                    hits = [s for s in hits if s.id in due]
+            for step in hits:
                 if success_path_store.log_step(
                         sid, course, step.id,
                         success_path_store.EVENT_COMPLETED,
@@ -29147,6 +29221,30 @@ class App:
                 self._refresh_success_path_if_shown(sid)
         except Exception:
             pass
+
+    def _due_step_ids(self, sid: str, course: str, path) -> set:
+        """Ids of the steps currently Due for one student on ``path`` (from
+        their caseload row + path fields + step log). Empty when the student's
+        row isn't loaded. Best-effort."""
+        try:
+            nc = self._norm_course_code(course)
+            row = next((r for r in (self._caseload_rows or [])
+                        if (r.get("StudentID") or "").strip() == sid
+                        and self._norm_course_code(r.get("CourseCode") or "") == nc),
+                       None)
+            if row is None:
+                return set()
+            details = success_path_store.step_status_detail(sid, course)
+            events = {k: v["event"] for k, v in details.items()}
+            dates = {k: str(v.get("occurred_at") or "")[:10]
+                     for k, v in details.items()
+                     if v.get("event") == success_path_store.EVENT_COMPLETED}
+            computed = success_path_store.compute_steps(
+                path.steps, row, events, success_path_store.get_fields(sid, course),
+                dates=dates)
+            return {s["id"] for s in computed if s["status"] == "due"}
+        except Exception:
+            return set()
 
     def _refresh_success_path_if_shown(self, student_id: str) -> None:
         """Re-render the viewer's Success Path panel if the student it shows is

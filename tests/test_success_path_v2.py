@@ -1,0 +1,151 @@
+"""C949 success path v2 plumbing: typed path-field entry
+(success_path.normalize_field_value), {param} gate values (filled at load,
+saved back as {param}), merge_starter's replace options, the v2 starter
+routing each segment to its step, and a shared action marking only the Due
+step. Synthetic data; temp files only (never the real scenarios.yaml /
+success_path.db / history.db).
+
+Run: python tests/test_success_path_v2.py
+"""
+import os
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+import _real_db_guard  # noqa: E402,F401
+from src import prep_segments as ps, scenarios, success_path as sp  # noqa: E402
+
+
+def test_normalize_field_value():
+    n = sp.normalize_field_value
+    assert n("number", "84") == (True, "84") and n("number", "84.5") == (True, "84.5")
+    assert n("number", "abc")[0] is False
+    assert n("date", "12/01/2026") == (True, "2026-12-01")
+    assert n("date", "2026-12-01") == (True, "2026-12-01")
+    assert n("date", "today")[0] and n("date", "soon")[0] is False
+    assert n("checkbox", "yes") == (True, "true") and n("checkbox", "no") == (True, "")
+    assert n("text", " ok ") == (True, "ok") and n("number", "") == (True, "")
+
+
+def test_param_gate_values_fill_and_save_back():
+    d = Path(tempfile.mkdtemp())
+    y = d / "scenarios.yaml"
+    y.write_text(
+        "success_paths:\n  C949:\n    params: {prea_nudge_after_days: 14}\n"
+        "    steps:\n    - id: n\n      gate:\n      - {column: welcome done, "
+        "op: is on or before, value: 'today-{prea_nudge_after_days}d'}\n"
+        "      - {column: X, op: is, value: '{Other Column}'}\n", encoding="utf-8")
+    try:
+        p = scenarios.load_success_paths(y)["C949"]
+        assert p.steps[0].gate[0]["value"] == "today-14d"
+        assert p.steps[0].gate[1]["value"] == "{Other Column}"   # not a param
+        out = scenarios.success_path_to_dict(p)["steps"][0]["gate"]
+        assert out[0]["value"] == "today-{prea_nudge_after_days}d" and "_raw" not in out[0]
+    finally:
+        ps.set_params("C949", None)
+
+
+def test_merge_replace_options():
+    import merge_starter as m
+    doc = {"scenarios": {"A": {"v": 1}, "B": {"v": 1}},
+           "success_paths": {"C949": {"steps": [{"id": "old"}]}}}
+    log = m.merge(doc, {"scenarios": {"A": {"v": 2}, "B": {"v": 2}, "C": {"v": 2}},
+                        "replace_scenarios": ["A"]})
+    assert doc["scenarios"] == {"A": {"v": 2}, "B": {"v": 1}, "C": {"v": 2}}
+    assert any("replaced: 1 (A)" in x for x in log)
+    m.merge(doc, {"success_path": {"course": "C949", "steps": [{"id": "new"}]}})
+    assert doc["success_paths"]["C949"]["steps"] == [{"id": "old"}]   # add-only
+    m.merge(doc, {"success_path": {"course": "C949", "steps": [{"id": "new"}],
+                                   "params": {"formp_bar": 82}},
+                  "replace_success_path": True})
+    assert doc["success_paths"]["C949"] == {"fields": [], "steps": [{"id": "new"}],
+                                            "params": {"formp_bar": 82}}
+
+
+def test_v2_starter_routes_each_segment():
+    # The local v2 starter (docs_private/c949_v2_starter.yaml); skipped where
+    # the private file isn't present.
+    import yaml
+    f = Path(ROOT) / "docs_private" / "c949_v2_starter.yaml"
+    if not f.exists():
+        return
+    d = Path(tempfile.mkdtemp())
+    y = d / "scenarios.yaml"
+    st = yaml.safe_load(f.read_text(encoding="utf-8"))
+    y.write_text(yaml.safe_dump({"success_paths": {"C949": {
+        k: st["success_path"][k] for k in ("params", "fields", "steps")}}}),
+        encoding="utf-8")
+    try:
+        p = scenarios.load_success_paths(y)["C949"]
+        acts = set(st["scenarios"]) | {"C949 approval review", "C949 2B focused plan",
+                                       "C949 2C foundations plan", "C949 4th attempt prep",
+                                       "C949 attempt 4 escalation"}
+        assert all(s.action in acts for s in p.steps), [s.action for s in p.steps]
+        want = {"": "welcome", "New (no pre-A)": "welcome",
+                "Pre-A unverified (96+)": "prea_unverified", "Strong": "prea_strong",
+                "Passed (close)": "prea_close", "Near miss": "prea_near",
+                "Focused": "prea_focused", "Foundations": "prea_foundations",
+                "OA fail #1 near": "oa_fail1_near", "OA fail #2 far": "oa_fail2_far",
+                "Stall risk": "oa_stall_risk", "Heading to 4th": "heading_4th",
+                "Attempt 4 fail": "attempt4_escalate"}
+        for seg, step in want.items():
+            c = sp.compute_steps(p.steps, {"PrepSegment": seg}, {}, {})
+            assert next(x["id"] for x in c if x["is_next"]) == step, seg
+        c = sp.compute_steps(p.steps, {"PrepSegment": "Passed", "OAPassed": "Yes"}, {}, {})
+        assert [x["id"] for x in c if x["status"] == "due"] == ["oa_pass"]
+        # Every Prep Segment value a gate names is a real v2 segment.
+        vals = {v.strip() for s in p.steps for g in s.gate
+                if g.get("column") == "Prep Segment"
+                for v in str(g.get("value")).split(",")}
+        assert vals <= set(ps.SEGMENTS), vals - set(ps.SEGMENTS)
+    finally:
+        ps.set_params("C949", None)
+
+
+def test_shared_action_marks_only_the_due_step():
+    from scripts import launcher
+    from src.scenarios import PathStep, SuccessPath
+    fd, db = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    os.remove(db)
+    real = {k: getattr(sp, k) for k in ("step_status", "step_status_detail",
+                                         "get_fields", "log_step")}
+    logged = []
+    try:
+        sp.step_status = lambda s, c: {}
+        sp.step_status_detail = lambda s, c: {}
+        sp.get_fields = lambda s, c: {}
+        sp.log_step = lambda s, c, step, ev, source="": logged.append(step) or True
+        app = object.__new__(launcher.App)
+        app._append_log = lambda *a, **k: None
+        app._refresh_success_path_if_shown = lambda sid: None
+        steps = [PathStep(id="f1", action="near", gate=[
+                     {"column": "Prep Segment", "op": "is", "value": "OA fail #1 near"}]),
+                 PathStep(id="f2", action="near", gate=[
+                     {"column": "Prep Segment", "op": "is", "value": "OA fail #2 near"}])]
+        app.success_paths = {"C949": SuccessPath(course="C949", steps=steps)}
+        app._caseload_rows = [{"StudentID": "1", "CourseCode": "C949",
+                               "PrepSegment": "OA fail #1 near"}]
+        launcher.App._log_path_step_done(app, "near", "1", "C949")
+        assert logged == ["f1"], logged
+    finally:
+        for k, v in real.items():
+            setattr(sp, k, v)
+
+
+def main():
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for t in tests:
+        t()
+        print(f"  ok  {t.__name__}")
+    print(f"All {len(tests)} tests passed.")
+
+
+if __name__ == "__main__":
+    main()

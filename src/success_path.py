@@ -128,6 +128,37 @@ def set_field(student_id: str, course_code: str, field_name: str, value,
         return False
 
 
+def normalize_field_value(ftype: str, raw) -> tuple:
+    """Validate + normalize a typed-in path field value → (ok, value_or_error).
+    number: a number ('84', '84.5'); date: 'today', YYYY-MM-DD, MM/DD/YYYY or
+    MM-DD-YYYY → YYYY-MM-DD; checkbox: truthy → 'true' else ''; text: as is.
+    A blank value is ok (= clear)."""
+    s = str(raw or "").strip()
+    if not s:
+        return True, ""
+    t = (ftype or "text").strip().lower()
+    if t == "number":
+        try:
+            f = float(s)
+        except ValueError:
+            return False, "enter a number (e.g. 84)"
+        return True, (str(int(f)) if f.is_integer() else str(f))
+    if t == "date":
+        from datetime import date as _date
+        if s.lower() == "today":
+            return True, _date.today().isoformat()
+        for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m-%d-%Y", "%m/%d/%y"):
+            try:
+                return True, datetime.strptime(s, fmt).date().isoformat()
+            except ValueError:
+                continue
+        return False, "enter a date (YYYY-MM-DD, MM/DD/YYYY or 'today')"
+    if t == "checkbox":
+        return True, ("true" if s.lower() in ("1", "true", "yes", "y", "x", "✓",
+                                              "on", "checked") else "")
+    return True, s
+
+
 def clear_field(student_id: str, course_code: str, field_name: str,
                 *, db_path=SUCCESS_PATH_DB) -> bool:
     """Remove one field value. Returns True on success; never raises."""

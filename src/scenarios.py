@@ -513,14 +513,39 @@ def load_success_paths(path: Path = SCENARIOS_YAML) -> dict[str, SuccessPath]:
         params = cfg.get("params") if isinstance(cfg.get("params"), dict) else {}
         out[course] = SuccessPath(course=course, steps=steps, fields=fields,
                                   params=dict(params))
-    # The prep-segment rules read each course's params (thresholds).
+    # The prep-segment rules read each course's params (thresholds), and a
+    # gate / skip value may name one as {param} (e.g. 'today-{prea_nudge_
+    # after_days}d') — filled in here from the course's rules.
     try:
         from src import prep_segments
         for c in prep_segments.COURSE_RULES:
             prep_segments.set_params(c, (out.get(c) or out.get(c.lower())
                                          or SuccessPath(course=c)).params)
+        for c, p in out.items():
+            rules = prep_segments.rules_for(c) or {}
+            scal = {k: v for k, v in rules.items()
+                    if isinstance(v, (int, float, str))}
+            for st in p.steps:
+                for pred in list(st.gate) + list(st.skip_when):
+                    v = pred.get("value")
+                    if isinstance(v, str) and "{" in v:
+                        raw = v
+                        for k, x in scal.items():
+                            v = v.replace("{" + k + "}", str(x))
+                        if v != raw:
+                            pred["value"], pred["_raw"] = v, raw
     except Exception:
         pass
+    return out
+
+
+def _pred_out(pred: dict) -> dict:
+    """A gate / skip predicate as saved: a value filled in from a {param}
+    goes back to its {param} form."""
+    if "_raw" not in pred:
+        return dict(pred)
+    out = {k: v for k, v in pred.items() if k != "_raw"}
+    out["value"] = pred["_raw"]
     return out
 
 
@@ -537,8 +562,8 @@ def success_path_to_dict(p: SuccessPath) -> dict:
                 "id": s.id,
                 "description": s.description,
                 "action": s.action,
-                "gate": list(s.gate),
-                "skip_when": list(s.skip_when),
+                "gate": [_pred_out(g) for g in s.gate],
+                "skip_when": [_pred_out(g) for g in s.skip_when],
             }
             for s in p.steps
         ],
