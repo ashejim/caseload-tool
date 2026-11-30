@@ -157,10 +157,8 @@ def build_rows(courses, cohort: dict, roster_rows: list,
             row["Prep Segment"] = prep_segments.segment(
                 course, s or None,
                 days_since_first_pre=days_since(_f) if _f else None)
-            _v, _why = (prep_segments.approval_suggestion(
-                course, s or None,
-                days_since_first_pre=days_since(_f) if _f else None)
-                if prep_segments.approval_pending(s) else ("", ""))
+            _v, _why = (prep_segments.approval_suggestion(course, s or None)
+                        if prep_segments.approval_pending(s) else ("", ""))
             row["Approval Suggestion"] = f"{_v} — {_why}" if _v else ""
             row.update({"_cohort": True, "_course": course,
                         "_uuid": m.get("wgu_id") or "",

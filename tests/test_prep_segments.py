@@ -30,30 +30,44 @@ def S(first_pct=None, sittings=1, oa_sits=(), passed=False, used=None,
                    "next": {"scheduled": scheduled} if scheduled else None}}
 
 
-def test_segments_follow_prep_plan():
+def test_segments_follow_v2_spec():
     seg = ps.segment
-    assert seg("C949", S(sittings=0)) == "No pre-A yet"
-    assert seg("C949", S(first_pct=None)) == "Pre-A taken (score unknown)"
-    assert seg("C949", S(82), days_since_first_pre=5) == "1A"
-    assert seg("C949", S(90), days_since_first_pre=5) == "1A"
-    assert seg("C949", S(90), days_since_first_pre=20) == "1A unverified"
-    assert seg("C949", S(90, scheduled="2026-12-01"), days_since_first_pre=20) == "1A"
-    assert seg("C949", S(84), days_since_first_pre=40) == "1A"      # <86: not unverified
-    assert seg("C949", S(76)) == "1B" and seg("C949", S(74)) == "1B"
-    assert seg("C949", S(70)) == "2A" and seg("C949", S(62)) == "2B"
-    assert seg("C949", S(40)) == "2C"
-    assert seg("C949", S(80, oa_sits=[68])) == "OA fail near"   # within 7 of 74
-    assert seg("C949", S(80, oa_sits=[66])) == "OA fail far"
-    assert seg("C949", S(80, oa_sits=[60, 71])) == "OA fail near"  # latest counts
-    assert seg("C949", S(80, oa_sits=[None])) == "OA fail (score unknown)"
+    assert seg("C949", S(sittings=0)) == "New (no pre-A)"
+    assert seg("C949", S(first_pct=None)) == "Import data"
+    assert seg("C949", S(100)) == seg("C949", S(96)) == "Pre-A unverified (96+)"
+    assert seg("C949", S(95)) == seg("C949", S(80)) == "Strong"
+    assert seg("C949", S(79)) == seg("C949", S(74)) == "Passed (close)"
+    assert seg("C949", S(73)) == seg("C949", S(67)) == "Near miss"
+    assert seg("C949", S(66)) == seg("C949", S(60)) == "Focused"
+    assert seg("C949", S(59)) == "Foundations"
+    assert seg("C949", S(80, oa_sits=[68])) == "OA fail #1 near"     # within 7
+    assert seg("C949", S(80, oa_sits=[66])) == "OA fail #1 far"
+    assert seg("C949", S(80, oa_sits=[60, 71])) == "OA fail #2 near"  # gain 11
+    assert seg("C949", S(80, oa_sits=[50, 60])) == "OA fail #2 far"   # gain 10
+    assert seg("C949", S(80, oa_sits=[65, 70])) == "Stall risk"       # gain 5 < 8
+    assert seg("C949", S(80, oa_sits=[None])) == "Import data"
     assert seg("C949", S(80, oa_sits=[60, 65, 70])) == "Heading to 4th"
     assert seg("C949", S(80, oa_sits=[60, 65, 70, 72])) == "Attempt 4 fail"
     assert seg("C949", S(80, oa_sits=[60], passed=True)) == "Passed"
     assert seg("C769", S(80)) == "" and seg("C949", None) == ""
-    for g in ("1A", "1B", "2A", "2B", "2C", "OA fail near", "OA fail far",
-              "Heading to 4th", "Attempt 4 fail", "No pre-A yet", "1A unverified",
-              "OA fail (score unknown)", "Pre-A taken (score unknown)", "Passed"):
-        assert ps.GUIDANCE.get(g), g
+    for g in ps.SEGMENTS:
+        assert ps.guidance("C949", g), g
+    assert ps.retake_gain(S(80, oa_sits=[65, 70])) == 5
+    assert ps.retake_gain(S(80, oa_sits=[65])) is None
+
+
+def test_params_override_thresholds():
+    try:
+        ps.set_params("C949", {"prea_flag_at": 90, "stall_gain": 4,
+                               "band_rates": {"Strong": 70}})
+        assert ps.segment("C949", S(92)) == "Pre-A unverified (96+)"
+        assert ps.segment("C949", S(80, oa_sits=[65, 70])) == "OA fail #2 near"
+        r = ps.rules_for("C949")
+        assert r["band_rates"]["Strong"] == 70 and r["band_rates"]["Near miss"] == 46
+        assert "Form P (≥ 80)" in ps.guidance("C949", "Strong")
+    finally:
+        ps.set_params("C949", None)
+    assert ps.rules_for("C949")["prea_flag_at"] == 96
 
 
 def test_first_sitting_topic_pct():
@@ -85,32 +99,67 @@ def test_first_sitting_topic_pct():
         os.remove(path)
 
 
+def test_params_load_from_yaml_and_round_trip():
+    from pathlib import Path
+    from src import scenarios
+    d = Path(tempfile.mkdtemp())
+    y = d / "scenarios.yaml"
+    y.write_text("success_paths:\n  C949:\n    params: {formp_bar: 85}\n"
+                 "    steps:\n    - {id: a, description: x}\n", encoding="utf-8")
+    try:
+        paths = scenarios.load_success_paths(y)
+        assert paths["C949"].params == {"formp_bar": 85}
+        assert ps.rules_for("C949")["formp_bar"] == 85
+        assert scenarios.success_path_to_dict(paths["C949"])["params"] == {"formp_bar": 85}
+        y.write_text("success_paths: {}\n", encoding="utf-8")
+        scenarios.load_success_paths(y)
+        assert ps.rules_for("C949")["formp_bar"] == 80          # cleared
+    finally:
+        ps.set_params("C949", None)
+
+
 def test_approval_suggestion_and_columns():
     req = S(82)
     req["oa"]["approval"] = "Student Requested Approval"
+    A = ps.approval_suggestion
     assert ps.approval_pending(req) and not ps.approval_pending(S(82))
-    assert ps.approval_suggestion("C949", req, days_since_first_pre=5)[0] == "Approve"
-    assert ps.approval_suggestion("C949", S(70))[0] == "Check first"
-    assert ps.approval_suggestion("C949", S(40))[0] == "Hold"
-    assert ps.approval_suggestion("C949", S(80, oa_sits=[68]))[0] == "Approve"
-    assert ps.approval_suggestion("C949", S(80, oa_sits=[60]))[0] == "Hold"
-    assert ps.approval_suggestion("C949", S(80, oa_sits=[60, 65, 70, 72]))[0] == "Escalate"
-    assert ps.approval_suggestion("C949", S(80, oa_sits=[60], passed=True)) == ("", "")
-    assert ps.approval_suggestion("C769", S(80)) == ("", "")
-    # Every placed, unpassed segment has a suggestion.
-    for g in ps.GUIDANCE:
-        assert g == "Passed" or ps.APPROVAL.get(g), g
-    lines = ps.readiness_lines("C949", req, days_since_first_pre=5)
-    assert lines[0][0].startswith("OA approval requested — suggestion: Approve")
+    assert A("C949", req) == ("Check first", "Form P ≥ 80")
+    assert A("C949", req, fields={"formp_score": "85"})[0] == "Approve"
+    assert A("C949", req, fields={"formp_score": "70"})[0] == "Check first"
+    assert A("C949", S(100))[0] == "Check first"                     # verify 96+
+    assert A("C949", S(70))[0] == "Hold"
+    assert A("C949", S(70), fields={"practice_check": "1"})[0] == "Approve"
+    assert A("C949", S(40))[0] == "Hold" and A("C949", S(sittings=0))[0] == "Hold"
+    # OA fails: a live appointment is required from attempt 2.
+    near = S(80, oa_sits=[68])
+    assert A("C949", near)[0] == "Hold" and "live appointment" in A("C949", near)[1]
+    assert A("C949", near, fields={"live_appt_date": "2026-12-01"})[0] == "Check first"
+    assert A("C949", near, fields={"live_appt_date": "2026-12-01",
+                                   "readiness_cleared": "1"})[0] == "Approve"
+    far = S(80, oa_sits=[60])
+    assert A("C949", far, fields={"live_appt_date": "x"})[0] == "Hold"
+    assert A("C949", S(80, oa_sits=[60, 65, 70, 72]))[0] == "Escalate"
+    assert A("C949", S(80, oa_sits=[60], passed=True)) == ("", "")
+    assert A("C769", S(80)) == ("", "")
+    lines = ps.readiness_lines("C949", req)
+    assert lines[0][0].startswith("OA approval requested — suggestion: Check first")
     assert not ps.readiness_lines("C949", S(82))[0][0].startswith("OA approval")
+    # Rate line: shown at/above 67 before any OA; never below or after an OA.
+    assert "about 6 in 10" in ps.rate_line("C949", S(82))
+    assert "about 5 in 10" in ps.rate_line("C949", S(70))
+    assert ps.rate_line("C949", S(62)) == "" and ps.rate_line("C949", near) == ""
     spec = importlib.util.spec_from_file_location(
         "launcher_ps_appr", os.path.join(ROOT, "scripts", "launcher.py"))
     L = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(L)
     r, q = {}, {}
-    L.App._apply_assess_columns(r, req, course="C949")
-    L.App._apply_assess_columns(q, S(82), course="C949")
+    L.App._apply_assess_columns(r, req, course="C949", fields={"formp_score": 90})
+    L.App._apply_assess_columns(q, S(80, oa_sits=[65, 70]), course="C949")
     assert r["ApprovalSuggestion"].startswith("Approve — ") and q["ApprovalSuggestion"] == ""
+    assert q["OARetakeGain"] == 5 and r["OARetakeGain"] == ""
+    assert "6 in 10" in r["PreARateLine"] and q["PreARateLine"] == ""
+    assert L.App._ctx_from_csv_row(None, {"Name": "A B", "PreARateLine": "x"})[
+        "prea_rate_line"] == "x"
 
 
 def test_c949_views_filter_the_right_rows():
@@ -173,7 +222,7 @@ def test_c949_caseload_columns():
     r = {}
     L.App._apply_assess_columns(r, a, course="C949",
                                 topics={"20700229": 25, "35400256": 0})
-    assert r["PrepSegment"] == "OA fail far" and r["OAPointsFromCut"] == -8
+    assert r["PrepSegment"] == "OA fail #1 far" and r["OAPointsFromCut"] == -8
     assert r["PreAFirstDate"] == "2026-11-01" and r["PreARetakePass"] == "Yes"
     assert r["WeakestCompetency"] == "Explains Algorithms"
     assert r["PreARecursionPct"] == 25 and r["PreABigOPct"] == 0
@@ -188,27 +237,49 @@ def test_c949_caseload_columns():
 def test_segment_steps_report_not_now():
     from src import success_path as sp
     from src.scenarios import PathStep
-    steps = [PathStep(id="s1", description="1A step", action="a",
-                      gate=[{"column": "Prep Segment", "op": "is", "value": "1A"}],
+    steps = [PathStep(id="s1", description="Strong step", action="a",
+                      gate=[{"column": "Prep Segment", "op": "is", "value": "Strong"}],
                       skip_when=[]),
-             PathStep(id="s2", description="2C step", action="b",
-                      gate=[{"column": "Prep Segment", "op": "is", "value": "2C"}],
+             PathStep(id="s2", description="Foundations step", action="b",
+                      gate=[{"column": "Prep Segment", "op": "is",
+                             "value": "Foundations"}],
                       skip_when=[])]
-    res = sp.compute_steps(steps, {"PrepSegment": "2C"}, [], {})
+    res = sp.compute_steps(steps, {"PrepSegment": "Foundations"}, [], {})
     assert [r["status"] for r in res] == ["blocked", "due"] and res[1]["is_next"]
-    assert res[0]["gated"] and res[0]["gate_text"] == "Prep Segment is 1A"
+    assert res[0]["gated"] and res[0]["gate_text"] == "Prep Segment is Strong"
+
+
+def test_step_done_dates_gate_a_nudge():
+    from datetime import date
+    from src import success_path as sp
+    from src.scenarios import PathStep
+    nudge = PathStep(id="nudge", description="n", action="a", gate=[
+        {"column": "Prep Segment", "op": "is", "value": "New (no pre-A)"},
+        {"column": "welcome done", "op": "is on or before", "value": "today-21d"}],
+        skip_when=[])
+    row = {"PrepSegment": "New (no pre-A)"}
+    today = date(2026, 12, 30)
+    due = sp.compute_steps([nudge], row, {}, {}, today=today,
+                           dates={"welcome": "2026-12-01"})
+    early = sp.compute_steps([nudge], row, {}, {}, today=today,
+                             dates={"welcome": "2026-12-20"})
+    never = sp.compute_steps([nudge], row, {}, {}, today=today)
+    assert due[0]["status"] == "due"
+    assert early[0]["status"] == never[0]["status"] == "blocked"
 
 
 def test_readiness_lines_best_evidence():
     R = ps.readiness_lines
-    # Inflated pre-A: 100% first sitting, OA 67 then 70 → OA outweighs it.
+    # Inflated pre-A: 100% first sitting, OA 67 then 70 → OA outweighs it,
+    # and a +3 retake gain is a stall.
     a = S(100, oa_sits=[67, 70])
     a["attempts"] = [{"n": 2, "comps": [{"title": "Data Structure Impact", "pct": 53},
                                         {"title": "Applies Algorithms", "pct": 80}]}]
-    lines = R("C949", a, {"20700229": 100, "35400256": 100}, days_since_first_pre=22)
+    lines = R("C949", a, {"20700229": 100, "35400256": 100})
     txt = [t for t, _ in lines]
-    assert txt[0] == "Readiness: OA fail near"
+    assert txt[0] == "Readiness: Stall risk"
     assert any("last OA 70 (4 below the cut of 74)" in t and "looks inflated" in t for t in txt)
+    assert any(t.startswith("Retake gain +3") for t in txt)
     assert any("Data Structure Impact (53%)" in t for t in txt)
     topic = [(t, l) for t, l in lines if t.startswith("First pre-A sitting")][0]
     assert topic[1] == "note" and "treat with caution" in topic[0]
@@ -216,6 +287,10 @@ def test_readiness_lines_best_evidence():
     low = R("C949", S(62), {"20700229": 40, "35400256": 55})
     assert any("below the cut: the strongest" in t and l == "bad" for t, l in low)
     assert [l for t, l in low if t.startswith("First pre-A sitting")] == ["bad"]
+    # 96+ first sitting → verify; Form P from the path fields is shown.
+    hi = R("C949", S(98), fields={"formp_score": "84", "formp_date": "2026-12-01"})
+    assert any("verify with Form P" in t for t, _ in hi)
+    assert any(t.startswith("Form P 84 on 2026-12-01") and l == "ok" for t, l in hi)
     # Retake-only pass is flagged.
     rp = S(60); rp["pre"]["retake_pass"] = True
     assert any("only on a retake" in t for t, _ in R("C949", rp))
@@ -228,7 +303,7 @@ def test_snapshot_carries_readiness():
     ex = {"assess": {"111": {"C949": S(100, oa_sits=[67, 70])}},
           "prea_topics": {"C949": {"111": {"20700229": 100, "35400256": 100}}}}
     e = l360_overlay.build_snapshot(rows, {}, version=1, extras=ex)["students"]["111"][0]
-    assert e["readiness"][0][0] == "Readiness: OA fail near"
+    assert e["readiness"][0][0] == "Readiness: Stall risk"
     assert any("looks inflated" in t for t, _ in e["readiness"])
 
 

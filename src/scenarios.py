@@ -454,6 +454,9 @@ class SuccessPath:
     course: str
     steps: list[PathStep] = field(default_factory=list)
     fields: list[PathField] = field(default_factory=list)
+    # Adjustable thresholds for the course's prep segments / approval
+    # suggestions (src/prep_segments rules), e.g. {formp_bar: 80}.
+    params: dict = field(default_factory=dict)
 
 
 def _path_field_from_dict(d) -> Optional[PathField]:
@@ -507,7 +510,17 @@ def load_success_paths(path: Path = SCENARIOS_YAML) -> dict[str, SuccessPath]:
                              for x in (cfg.get("steps") or [])) if s]
         fields = [f for f in (_path_field_from_dict(x)
                               for x in (cfg.get("fields") or [])) if f]
-        out[course] = SuccessPath(course=course, steps=steps, fields=fields)
+        params = cfg.get("params") if isinstance(cfg.get("params"), dict) else {}
+        out[course] = SuccessPath(course=course, steps=steps, fields=fields,
+                                  params=dict(params))
+    # The prep-segment rules read each course's params (thresholds).
+    try:
+        from src import prep_segments
+        for c in prep_segments.COURSE_RULES:
+            prep_segments.set_params(c, (out.get(c) or out.get(c.lower())
+                                         or SuccessPath(course=c)).params)
+    except Exception:
+        pass
     return out
 
 
@@ -529,6 +542,7 @@ def success_path_to_dict(p: SuccessPath) -> dict:
             }
             for s in p.steps
         ],
+        **({"params": dict(p.params)} if p.params else {}),
     }
 
 

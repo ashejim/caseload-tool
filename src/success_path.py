@@ -327,7 +327,29 @@ def event_summary(detail: Optional[dict]) -> str:
     return f"{head} · {when}" if when else head
 
 
-def compute_steps(steps, row, events, fields=None, *, today=None) -> list:
+def all_step_done_dates(*, db_path=SUCCESS_PATH_DB) -> dict:
+    """When each step was last COMPLETED (its latest event), keyed
+    ``{(student_id, course_code): {step_id: 'YYYY-MM-DD'}}`` — compute_steps
+    exposes them to gates as '<step id> done' (e.g. a nudge N days after the
+    welcome)."""
+    conn = _connect(db_path)
+    try:
+        out: dict = {}
+        for r in conn.execute(
+            "SELECT student_id, course_code, step_id, event, occurred_at "
+            "FROM step_log WHERE id IN (SELECT MAX(id) FROM step_log "
+            "GROUP BY student_id, course_code, step_id)"
+        ):
+            if r["event"] == EVENT_COMPLETED:
+                out.setdefault((r["student_id"], r["course_code"]), {})[
+                    r["step_id"]] = str(r["occurred_at"] or "")[:10]
+        return out
+    finally:
+        conn.close()
+
+
+def compute_steps(steps, row, events, fields=None, *, today=None,
+                  dates=None) -> list:
     """Compute each step's live DISPLAY status for one student on a course.
 
     Pure logic (no DB / no I/O) — the caller supplies the inputs:
@@ -337,6 +359,9 @@ def compute_steps(steps, row, events, fields=None, *, today=None) -> list:
       ``events`` ``{step_id: latest_event}`` from ``step_status()``,
       ``fields`` ``{field_name: value}`` path field values (merged into the row
                  so gate/skip_when predicates can reference them by name).
+      ``dates``  ``{step_id: 'YYYY-MM-DD'}`` completion dates, exposed as the
+                 column ``'<step id> done'`` (e.g. ``welcome done`` is on or
+                 before ``today-21d``).
 
     Status precedence per step: a logged ``completed`` -> Done and a logged
     ``dismissed`` -> Skipped always win (an explicit user/action decision).
@@ -353,8 +378,10 @@ def compute_steps(steps, row, events, fields=None, *, today=None) -> list:
     ctx = dict(row or {})
     if fields:
         ctx.update(fields)
+    for _sid, _d in (dates or {}).items():
+        ctx[f"{_sid} done"] = _d
     events = events or {}
-    headers = list((row or {}).keys())
+    headers = list(ctx.keys())
 
     def _route(pred: dict) -> dict:
         # Route a gate/skip_when predicate the SAME way the batch + caseload

@@ -2,10 +2,17 @@
 an objective assessment, from their pre-assessment and OA history. Drives the
 "Prep Segment" caseload column, success-path gates and the approval review.
 
-The C949 rules follow the C949 prep plan (D:\\C949\\data_analysis\\reports\\
-c949_prep_plan_20261115.md): readiness is set by the FIRST pre-assessment
-sitting (retakes repeat the same items), and after an OA fail the distance to
-the cut sorts the next attempt. Courses without rules get no segment.
+C949 follows the success-path v2 spec (docs_private/C949_SUCCESS_PATH_V2_SPEC
+.md, from the D:\\C949 analysis): the FIRST pre-assessment sitting is the only
+pre-A signal (retakes repeat the same items); above the cut the pre-A stops
+sorting readiness, so passers get a short fixed core + an unseen readiness
+check (Form P); very high first scores (96+) are flagged to verify; after an
+OA fail the distance to the cut sorts the next attempt, and a small first
+retake gain predicts a stall.
+
+Every threshold is a setting: COURSE_RULES holds the defaults and a course's
+success path can override them with a ``params:`` block in scenarios.yaml
+(``set_params``, called when the success paths load).
 
 Pure logic, no I/O.
 """
@@ -13,124 +20,190 @@ from __future__ import annotations
 
 from typing import Optional
 
-# Per-course rules. `bands`: (minimum first pre-A %, segment), highest first.
+# Per-course DEFAULTS (overridable via the success path's params: block).
 COURSE_RULES = {
     "C949": {
-        "cut": 74,                      # OA + pre-A cut score (the data's own
-                                        # cut wins when present)
-        "near_within": 7,               # OA fail within 7 of the cut = near
-        "bands": [(80, "1A"), (74, "1B"), (67, "2A"), (60, "2B"), (0, "2C")],
-        "unverified_at": 86,            # 86+ with no OA booked after 15 days
-        "unverified_days": 15,
-        # Pre-A topics that best predict passing (finding 1 / 17).
+        "cut": 74,                  # pre-A and OA pass mark (the data's own
+                                    # cut wins when present)
+        "prea_flag_at": 96,         # first pre-A ≥ → "Pre-A unverified (96+)"
+        "prea_strong_at": 80,       # ≥ (and < flag) → "Strong"
+        "prea_near_at": 67,         # 67–73 → "Near miss"
+        "prea_focused_at": 60,      # 60–66 → "Focused"; below → "Foundations"
+        "oa_near_within": 7,        # last OA within this of the cut = near
+        "stall_gain": 8,            # attempt-2 minus attempt-1 below → stall
+        "formp_bar": 80,            # Form P clearing score (PROVISIONAL)
+        "live_appt_from_attempt": 2,  # live appointment before this attempt+
+        "prea_nudge_after_days": 21,  # welcome → "take the pre-A" nudge
+        "show_rate_from": 67,       # quote the band pass rate at/above this
+        # pass@1 by first-pre-A segment, quoted to students (internal 2026
+        # roster analysis, observational; refresh as data grows).
+        "band_rates": {"Pre-A unverified (96+)": 46, "Strong": 58,
+                       "Passed (close)": 57, "Near miss": 46},
+        # Pre-A topics that best predict passing (readiness block).
         "key_topics": {"recursion": "20700229", "big_o": "35400256"},
     },
 }
 
-# Short guidance per segment (CI-facing; from the prep plan).
-GUIDANCE = {
-    "No pre-A yet": "Ask them to take the pre-assessment once, closed-book — "
-                    "the first sitting is the real measure.",
-    "Pre-A taken (score unknown)": "Import their pre-assessment report "
-                                   "(l360assess) to place them.",
-    "1A": "Ready: schedule the OA within ~2 weeks after a quick recursion + "
-          "Big-O check; don't send them to the full learning resource.",
-    "1A unverified": "86+ but no OA after 15+ days — treat the score as "
-                     "unverified: short timed recursion + Big-O check before "
-                     "approval.",
-    "1B": "Close: Module 1 + vocabulary + reading-list sections for weak "
-          "topics (missed × exam weight), then a check before scheduling.",
-    "2A": "Near miss: targeted Module 1 + vocabulary + weak-topic reading, "
-          "short cycle, then a fresh readiness check (not a pre-A retake).",
-    "2B": "Full focused study: Module 1 lesson + practice set, vocabulary, "
-          "reading-list sections for flagged topics; readiness check after.",
-    "2C": "Start with prerequisite gaps (vocabulary, basic data structures), "
-          "then Module 1; CI check-ins at each milestone. Don't approve the "
-          "OA until a readiness check is cleared.",
-    "OA fail near": "Within 7 of the cut: targeted review of exam-weighted "
-                      "gaps, retake reasonably soon (no broad study).",
-    "OA fail far": "8+ below the cut: hold the retake; focused study and a "
-                     "readiness check first.",
-    "OA fail (score unknown)": "Import their assessment data (l360assess / "
-                               "course watch) to see how far below the cut "
-                               "they were.",
-    "Heading to 4th": "3 fails — the last routine attempt: one-to-one session "
-                      "on recursion + Big-O and the weakest competency; clear "
-                      "a readiness check before approval.",
-    "Attempt 4 fail": "Needs special permission for attempts 5–6 — individual "
-                      "plan; escalate and document what was tried.",
-    "Passed": "Passed the OA.",
-}
+_PARAMS: dict = {}          # course -> overrides from the success path
+
+
+def set_params(course: str, params: Optional[dict]) -> None:
+    """Install a course's ``params:`` overrides (None / {} clears them)."""
+    c = str(course or "").strip().upper()
+    if params:
+        _PARAMS[c] = dict(params)
+    else:
+        _PARAMS.pop(c, None)
 
 
 def rules_for(course: str) -> Optional[dict]:
-    return COURSE_RULES.get(str(course or "").strip().upper())
+    """The course's rules: defaults merged with its success-path params."""
+    c = str(course or "").strip().upper()
+    base = COURSE_RULES.get(c)
+    if not base:
+        return None
+    over = _PARAMS.get(c) or {}
+    out = dict(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = {**out[k], **v}
+        elif v is not None and v != "":
+            out[k] = v
+    return out
+
+
+def _num(v) -> Optional[float]:
+    try:
+        return float(str(v).strip()) if str(v).strip() != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _yes(v) -> bool:
+    return str(v or "").strip().lower() in ("1", "true", "yes", "y", "x", "✓")
+
+
+def _oa_state(a: dict) -> tuple:
+    """(fails, scored failed sittings) from an assessment summary."""
+    oa = a.get("oa") or {}
+    sits = [t for t in oa.get("sittings") or [] if not t.get("passed")]
+    return max(len(sits), int(oa.get("used") or 0)), sits
+
+
+def retake_gain(a: Optional[dict]) -> Optional[int]:
+    """OA attempt-2 score minus attempt-1 score (None until two scored
+    attempts)."""
+    _f, sits = _oa_state(a or {})
+    sc = [t["score"] for t in sits if t.get("score") is not None]
+    return int(round(sc[1] - sc[0])) if len(sc) >= 2 else None
 
 
 def segment(course: str, a: Optional[dict], *,
             days_since_first_pre: Optional[int] = None) -> str:
     """The prep segment for one student's assessment summary ``a``
     (src/assess_summary) in ``course``; "" when the course has no rules or
-    there's no data at all."""
-    rules = rules_for(course)
-    if not rules or not a:
+    there's no data at all. ``days_since_first_pre`` is accepted for callers
+    of the v1 API (v2 has no time-based segment)."""
+    r = rules_for(course)
+    if not r or not a:
         return ""
     oa = a.get("oa") or {}
     pre = a.get("pre") or {}
-    cut = a.get("cut") or rules["cut"]
+    cut = a.get("cut") or r["cut"]
     if oa.get("passed"):
         return "Passed"
-    sits = [t for t in oa.get("sittings") or [] if not t.get("passed")]
-    fails = max(len(sits), int(oa.get("used") or 0))
+    fails, sits = _oa_state(a)
     if fails:
         if fails >= 4:
             return "Attempt 4 fail"
         if fails == 3:
             return "Heading to 4th"
+        g = retake_gain(a)
+        if fails == 2 and g is not None and g < r["stall_gain"]:
+            return "Stall risk"
         last = next((t["score"] for t in reversed(sits)
                      if t.get("score") is not None), None)
         if last is None:
-            return "OA fail (score unknown)"
-        return ("OA fail near" if last >= cut - rules["near_within"]
-                else "OA fail far")
-    first = pre.get("first") or {}
+            return "Import data"
+        side = "near" if last >= cut - r["oa_near_within"] else "far"
+        return f"OA fail #{fails} {side}"
     if not pre.get("sittings"):
-        return "No pre-A yet"
-    p = first.get("pct")
+        return "New (no pre-A)"
+    p = (pre.get("first") or {}).get("pct")
     if p is None:
-        return "Pre-A taken (score unknown)"
-    if p >= rules["unverified_at"] and not (oa.get("next") or {}).get("scheduled") \
-            and days_since_first_pre is not None \
-            and days_since_first_pre > rules["unverified_days"]:
-        return "1A unverified"
-    for floor, seg in rules["bands"]:
-        if p >= floor:
-            return seg
-    return rules["bands"][-1][1]
+        return "Import data"
+    if p >= r["prea_flag_at"]:
+        return "Pre-A unverified (96+)"
+    if p >= r["prea_strong_at"]:
+        return "Strong"
+    if p >= cut:
+        return "Passed (close)"
+    if p >= r["prea_near_at"]:
+        return "Near miss"
+    if p >= r["prea_focused_at"]:
+        return "Focused"
+    return "Foundations"
 
 
-# Suggested answer to an OA approval request, per segment (from GUIDANCE /
-# the prep plan). A suggestion for the CI, not a rule: "Approve", "Check
-# first" (close — clear a short readiness check, then approve), "Hold" (study
-# first), "Escalate" (attempts 5–6 need special permission) or "Import data".
-APPROVAL = {
-    "1A": ("Approve", "strong first pre-A"),
-    "OA fail near": ("Approve", "last OA within 7 of the cut — retake soon"),
-    "1A unverified": ("Check first", "high pre-A not yet confirmed — timed "
-                      "recursion + Big-O check"),
-    "1B": ("Check first", "passed the first pre-A narrowly"),
-    "2A": ("Check first", "near miss on the first pre-A"),
-    "Heading to 4th": ("Check first", "last routine attempt — one-to-one + "
-                       "readiness check"),
-    "2B": ("Hold", "first pre-A well below the cut — focused study first"),
-    "2C": ("Hold", "prerequisite gaps — don't approve until a readiness "
-           "check is cleared"),
-    "OA fail far": ("Hold", "last OA 8+ below the cut — study first"),
-    "No pre-A yet": ("Hold", "no pre-assessment yet — take it first"),
-    "Attempt 4 fail": ("Escalate", "attempts 5–6 need special permission"),
-    "Pre-A taken (score unknown)": ("Import data", "pre-A report not imported"),
-    "OA fail (score unknown)": ("Import data", "OA score not imported"),
+SEGMENTS = ["New (no pre-A)", "Pre-A unverified (96+)", "Strong",
+            "Passed (close)", "Near miss", "Focused", "Foundations",
+            "OA fail #1 near", "OA fail #1 far", "OA fail #2 near",
+            "OA fail #2 far", "Stall risk", "Heading to 4th", "Attempt 4 fail",
+            "Passed", "Import data"]
+PREA_PASS_SEGMENTS = ("Pre-A unverified (96+)", "Strong", "Passed (close)")
+
+# Short CI-facing guidance per segment; {placeholders} come from the rules.
+_GUIDANCE = {
+    "New (no pre-A)": "Work through the study guide first, then take the "
+                      "pre-assessment once, closed-book — the first sitting is "
+                      "the real measure.",
+    "Pre-A unverified (96+)": "Scores this high often don't carry over to the "
+                              "OA: confirm with Form P (≥ {formp_bar}) plus a "
+                              "short recursion/Big-O conversation. Keep it "
+                              "neutral — a check, not an accusation.",
+    "Strong": "Above the cut the pre-A stops sorting readiness: core practice "
+              "sets, then Form P (≥ {formp_bar}) before scheduling.",
+    "Passed (close)": "Core practice sets + Form P (≥ {formp_bar}) before "
+                      "scheduling.",
+    "Near miss": "Study plan (missed × weight) + practice Forms — no pre-A "
+                 "retakes. Hold approval until the practice-Forms check is "
+                 "cleared.",
+    "Focused": "Full focused study plan; hold approval until a readiness check "
+               "is cleared.",
+    "Foundations": "Prerequisite gaps first, then the study guide; CI "
+                   "check-ins; hold approval.",
+    "OA fail near": "Within {oa_near_within} of the cut: targeted review by "
+                    "competency weight × gap (not the coaching report's "
+                    "per-section list); live appointment before the next "
+                    "attempt.",
+    "OA fail far": "{far}+ below the cut: hold the retake; focused plan, live "
+                   "appointment, practice-Forms / Form P check first.",
+    "Stall risk": "Second attempt gained under {stall_gain} points (stallers "
+                  "gain ~+3, eventual passers ~+10): one-to-one now — don't "
+                  "wait for a third fail; CC the PM.",
+    "Heading to 4th": "3 fails — the last routine attempt: one-to-one + Form P "
+                      "+ practice Forms, live appointment.",
+    "Attempt 4 fail": "Needs special permission for attempts 5–6 — individual "
+                      "plan; escalate and document what was tried.",
+    "Import data": "Import their assessment data (l360assess / course watch) "
+                   "to place them.",
+    "Passed": "Passed the OA.",
 }
+
+
+def guidance(course: str, seg: str) -> str:
+    r = rules_for(course)
+    if not r or not seg:
+        return ""
+    key = seg
+    if seg.startswith("OA fail #"):
+        key = "OA fail near" if seg.endswith("near") else "OA fail far"
+    t = _GUIDANCE.get(key, "")
+    return t.format(**{**r, "far": r["oa_near_within"] + 1}) if t else ""
+
+
+# Kept for callers that list the guided segments.
+GUIDANCE = {s: s for s in SEGMENTS}
 
 
 def approval_pending(a: Optional[dict]) -> bool:
@@ -140,45 +213,126 @@ def approval_pending(a: Optional[dict]) -> bool:
 
 
 def approval_suggestion(course: str, a: Optional[dict], *,
-                        days_since_first_pre: Optional[int] = None) -> tuple:
-    """(verdict, reason) for an OA approval request — see APPROVAL. ("", "")
-    for courses without rules or a passed / unplaced student."""
-    seg = segment(course, a, days_since_first_pre=days_since_first_pre)
-    return APPROVAL.get(seg, ("", ""))
+                        days_since_first_pre: Optional[int] = None,
+                        fields: Optional[dict] = None) -> tuple:
+    """(verdict, reason) for an OA approval request: "Approve", "Check
+    first", "Hold", "Escalate" or "Import data" — a suggestion for the CI,
+    not a rule. Reads the success-path fields when given: formp_score (vs
+    formp_bar), practice_check, live_appt_date (needed before attempt ≥
+    live_appt_from_attempt) and readiness_cleared (the CI's final call).
+    ("", "") for courses without rules or a passed / unplaced student."""
+    r = rules_for(course)
+    seg = segment(course, a)
+    if not r or not seg or seg == "Passed":
+        return ("", "")
+    f = fields or {}
+    bar = r["formp_bar"]
+    formp = _num(f.get("formp_score"))
+    formp_ok = formp is not None and formp >= bar
+    cleared, practice = _yes(f.get("readiness_cleared")), _yes(f.get("practice_check"))
+    fails, _s = _oa_state(a or {})
+    need_live = (fails > 0 and fails + 1 >= int(r["live_appt_from_attempt"])
+                 and not str(f.get("live_appt_date") or "").strip())
+    fp = f"Form P {formp:g}" if formp is not None else ""
+    if seg == "Attempt 4 fail":
+        return ("Escalate", "attempts 5–6 need special permission")
+    if seg == "Import data":
+        return ("Import data", "score not imported yet")
+    if need_live:
+        return ("Hold", f"live appointment needed before attempt {fails + 1}")
+    if cleared:
+        return ("Approve", "readiness cleared" + (f" ({fp})" if fp else ""))
+    if seg == "New (no pre-A)":
+        return ("Hold", "work through the study guide first")
+    if seg == "Pre-A unverified (96+)":
+        if formp_ok:
+            return ("Check first", f"{fp} ≥ {bar} — have the short "
+                    "recursion/Big-O conversation")
+        return ("Check first", f"verify the 96+ pre-A: Form P ≥ {bar} + a short "
+                "recursion/Big-O conversation")
+    if seg in ("Strong", "Passed (close)"):
+        if formp_ok:
+            return ("Approve", f"{fp} ≥ {bar}")
+        return ("Check first", ("core practice sets + " if seg == "Passed (close)"
+                                else "") + f"Form P ≥ {bar}")
+    if seg == "Near miss":
+        if practice:
+            return ("Approve", "practice-Forms check cleared")
+        return ("Hold", "until the practice-Forms check is cleared")
+    if seg == "Focused":
+        return ("Hold", "focused study first; readiness check before approval")
+    if seg == "Foundations":
+        return ("Hold", "prerequisite gaps first; check-ins")
+    if seg.startswith("OA fail #") and seg.endswith("near"):
+        return ("Check first", f"last OA within {r['oa_near_within']} of the cut "
+                "— targeted review, then approve")
+    if seg.startswith("OA fail #"):
+        return ("Hold", f"last OA {r['oa_near_within'] + 1}+ below the cut — "
+                "focused plan + practice-Forms / Form P check first")
+    if seg == "Stall risk":
+        return ("Hold", "small retake gain — one-to-one now")
+    if seg == "Heading to 4th":
+        if formp_ok and practice:
+            return ("Approve", f"{fp} ≥ {bar} and practice Forms cleared")
+        return ("Check first", "one-to-one + Form P + practice Forms")
+    return ("", "")
 
 
 _APPROVAL_LEVEL = {"Approve": "ok", "Check first": "mid", "Hold": "bad",
                    "Escalate": "bad", "Import data": "note"}
 
-
 # Display level per segment (ok / mid / bad / "") for the readiness block.
-_LEVEL = {"Passed": "ok", "1A": "ok", "1A unverified": "mid", "1B": "mid",
-          "2A": "mid", "2B": "bad", "2C": "bad", "OA fail near": "mid",
-          "OA fail far": "bad", "Heading to 4th": "bad", "Attempt 4 fail": "bad"}
+_LEVEL = {"Passed": "ok", "Strong": "ok", "Pre-A unverified (96+)": "mid",
+          "Passed (close)": "mid", "Near miss": "mid", "Focused": "bad",
+          "Foundations": "bad", "OA fail #1 near": "mid", "OA fail #2 near": "mid",
+          "OA fail #1 far": "bad", "OA fail #2 far": "bad", "Stall risk": "bad",
+          "Heading to 4th": "bad", "Attempt 4 fail": "bad"}
+
+
+def rate_line(course: str, a: Optional[dict]) -> str:
+    """The student-facing pass-rate sentence for follow-up emails (the
+    {{prea_rate_line}} variable): only before any OA, for a band with a rate,
+    and when the first pre-A is at/above show_rate_from. '' otherwise —
+    lower scorers get encouraging framing without a number."""
+    r = rules_for(course)
+    seg = segment(course, a)
+    if not r or not a or seg.startswith(("OA", "Stall", "Heading", "Attempt")):
+        return ""
+    p = (((a.get("pre") or {}).get("first")) or {}).get("pct")
+    rate = (r.get("band_rates") or {}).get(seg)
+    if p is None or rate is None or p < r["show_rate_from"]:
+        return ""
+    n = int(round(float(rate) / 10))
+    return ("Students who scored in your range on their first pre-assessment "
+            f"passed the exam on their first try about {n} in 10 times. The "
+            "readiness check is how we make sure you're on the right side of "
+            "that.")
 
 
 def readiness_lines(course: str, a: Optional[dict], topics: Optional[dict] = None,
-                    *, days_since_first_pre: Optional[int] = None) -> list:
+                    *, days_since_first_pre: Optional[int] = None,
+                    fields: Optional[dict] = None) -> list:
     """The best readiness evidence for one student, as [(text, level)] for the
-    Assessments box (level: ok / mid / bad / "" / "note"). Per the C949
-    analysis: the FIRST pre-A sitting sorts readiness below the cut but not
-    above it; retake passes predict nothing; once there are OA attempts the OA
-    score outweighs the pre-A. [] for courses without rules."""
+    Assessments box (level: ok / mid / bad / "" / "note"). The FIRST pre-A
+    sitting sorts readiness below the cut but not above it; retake passes
+    predict nothing; once there are OA attempts the OA score outweighs the
+    pre-A. [] for courses without rules."""
     rules = rules_for(course)
     if not rules or not a:
         return []
     cut = a.get("cut") or rules["cut"]
-    seg = segment(course, a, days_since_first_pre=days_since_first_pre)
+    seg = segment(course, a)
     out = []
     if approval_pending(a):
-        v, why = APPROVAL.get(seg, ("", ""))
+        v, why = approval_suggestion(course, a, fields=fields)
         out.append(("OA approval requested" + (f" — suggestion: {v} ({why})"
                                                if v else ""),
                     _APPROVAL_LEVEL.get(v, "mid")))
     if seg:
         out.append((f"Readiness: {seg}", _LEVEL.get(seg, "")))
-        if GUIDANCE.get(seg):
-            out.append((GUIDANCE[seg], "note"))
+        g = guidance(course, seg)
+        if g:
+            out.append((g, "note"))
     pre = a.get("pre") or {}
     oa = a.get("oa") or {}
     first = pre.get("first") or {}
@@ -190,12 +344,17 @@ def readiness_lines(course: str, a: Optional[dict], topics: Optional[dict] = Non
         d = last - cut
         line = (f"OA evidence outweighs the pre-A: last OA {last} "
                 f"({abs(d)} {'above' if d >= 0 else 'below'} the cut of {cut})")
-        if p is not None and p >= rules["unverified_at"] and last < cut:
+        if p is not None and p >= rules["prea_flag_at"] and last < cut:
             inflated = True
             line += (f"; first pre-A {p}% vs OA "
                      f"{'/'.join(str(t['score']) for t in scored)} — the pre-A "
                      "looks inflated for this student")
-        out.append((line, "mid" if d >= -rules["near_within"] else "bad"))
+        out.append((line, "mid" if d >= -rules["oa_near_within"] else "bad"))
+        gain = retake_gain(a)
+        if gain is not None:
+            out.append((f"Retake gain {gain:+d} (eventual passers gain ~+10; "
+                        f"under +{rules['stall_gain']} predicts a stall)",
+                        "bad" if gain < rules["stall_gain"] else "ok"))
         # Better evidence after an OA: the latest coaching report.
         att = [t for t in a.get("attempts") or [] if t.get("comps")]
         if att:
@@ -212,16 +371,24 @@ def readiness_lines(course: str, a: Optional[dict], topics: Optional[dict] = Non
         if p < cut:
             out.append((f"First pre-A {p}%{when} — below the cut: the strongest "
                         "pre-A warning sign", "bad"))
+        elif p >= rules["prea_flag_at"]:
+            out.append((f"First pre-A {p}%{when} — very high first scores often "
+                        "don't reflect a closed-book sitting; verify with Form P",
+                        "mid"))
         else:
-            txt = (f"First pre-A {p}%{when} — above the cut the pre-A stops "
-                   "sorting readiness; confirm with the recursion/Big-O check")
-            if p >= 80 and days_since_first_pre is not None:
-                txt += (f" · {days_since_first_pre} days since (test within "
-                        f"~{rules['unverified_days']} days of a strong pre-A)")
-            out.append((txt, "mid" if p < 80 else "ok"))
+            out.append((f"First pre-A {p}%{when} — above the cut the pre-A stops "
+                        "sorting readiness; the readiness check (Form P) decides",
+                        "mid" if p < rules["prea_strong_at"] else "ok"))
         if pre.get("retake_pass"):
             out.append(("Passed the pre-A only on a retake — retake passes "
                         "repeat the same items and don't predict the OA", "bad"))
+    f = fields or {}
+    if _num(f.get("formp_score")) is not None:
+        fs = _num(f["formp_score"])
+        out.append((f"Form P {fs:g}" + (f" on {f['formp_date']}"
+                                        if f.get("formp_date") else "")
+                    + f" (bar {rules['formp_bar']}, provisional)",
+                    "ok" if fs >= rules["formp_bar"] else "bad"))
     kt = rules.get("key_topics") or {}
     topics = topics or {}
     r, b = topics.get(kt.get("recursion", "-")), topics.get(kt.get("big_o", "-"))
@@ -229,10 +396,9 @@ def readiness_lines(course: str, a: Optional[dict], topics: Optional[dict] = Non
         parts = [f"recursion {r}%" if r is not None else "",
                  f"Big-O {b}%" if b is not None else ""]
         weak = min(x for x in (r, b) if x is not None) < cut
-        txt = ("First pre-A sitting: " + " · ".join(x for x in parts if x)
-               + " (the topics that best predict passing)")
+        txt = ("First pre-A sitting: " + " · ".join(x for x in parts if x))
         if inflated:
             out.append((txt + " — same pre-A, treat with caution", "note"))
         else:
-            out.append((txt, "bad" if weak else "ok"))
+            out.append((txt, "bad" if weak else "note"))
     return out

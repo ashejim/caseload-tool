@@ -5214,8 +5214,12 @@ class CaseloadPanel:
             fields = sp.get_fields(sid, course) if sid else {}
         except Exception:
             details, events, fields = {}, {}, {}
+        _dates = {k: str(v.get("occurred_at") or "")[:10]
+                  for k, v in details.items()
+                  if v.get("event") == sp.EVENT_COMPLETED}
         try:
-            computed = sp.compute_steps(path.steps, row, events, fields)
+            computed = sp.compute_steps(path.steps, row, events, fields,
+                                        dates=_dates)
         except Exception:
             frame.grid_remove()
             return
@@ -8184,9 +8188,15 @@ class CaseloadPanel:
                 except Exception:
                     pass
                 _fd = ((pre.get("first") or {}).get("date") or "")
+                try:
+                    from src import success_path as _spm
+                    _pf = _spm.get_fields(sid, course) if sid else {}
+                except Exception:
+                    _pf = {}
                 for _t, _lvl in prep_segments.readiness_lines(
                         course, a, _topics,
-                        days_since_first_pre=days_since(_fd) if _fd else None):
+                        days_since_first_pre=days_since(_fd) if _fd else None,
+                        fields=_pf):
                     add(_t, color=self._READINESS_COLORS.get(_lvl))
             _acts = getattr(self, "_qv_study_acts", [])
             if _acts:
@@ -20299,6 +20309,14 @@ class App:
             except Exception:
                 topic_map[_c] = {}
 
+        # Success-path field values (Form P score, live appointment, …) for
+        # the approval suggestion.
+        try:
+            from src import success_path as _spm
+            path_fields = _spm.all_field_values()
+        except Exception:
+            path_fields = {}
+
         def _num(v):
             return "" if v is None else v
 
@@ -20355,7 +20373,9 @@ class App:
             self._apply_assess_columns(
                 r, (assess_map.get(sid.lstrip("0")) or {}).get(course.upper()),
                 course=course, topics=(topic_map.get(course.upper()) or {}).get(
-                    sid.lstrip("0")))
+                    sid.lstrip("0")),
+                fields=(path_fields.get((sid, course))
+                        or path_fields.get((sid, course.upper())) or {}))
             # What to study (first pre-A sitting misses → study map).
             _acts = (study_plan.plan(course, (missed_map.get(course.upper()) or {})
                                      .get(sid.lstrip("0")))
@@ -20372,7 +20392,8 @@ class App:
 
     @staticmethod
     def _apply_assess_columns(r: dict, a, course: str = "",
-                              topics: Optional[dict] = None) -> None:
+                              topics: Optional[dict] = None,
+                              fields: Optional[dict] = None) -> None:
         """Pre-assessment / OA filter columns from one assessment summary
         (src/assess_summary), blank when the course has none:
           PreAFirstPct / PreALastPct — % on the first / latest pre-assessment
@@ -20428,11 +20449,17 @@ class App:
         r["PreABigOPct"] = blank(topics.get(_kt.get("big_o", "-")))
         r["PrepSegment"] = prep_segments.segment(
             course, a or None, days_since_first_pre=_d)
-        # Suggested answer while an OA approval request is open.
+        # Suggested answer while an OA approval request is open (reads the
+        # success-path fields: Form P, live appointment, readiness cleared).
         _v, _why = (prep_segments.approval_suggestion(
-            course, a or None, days_since_first_pre=_d)
+            course, a or None, fields=fields)
             if prep_segments.approval_pending(a) else ("", ""))
         r["ApprovalSuggestion"] = f"{_v} — {_why}" if _v else ""
+        # OA attempt-2 minus attempt-1 score (stall signal) + the band pass-
+        # rate sentence for follow-up emails ({{prea_rate_line}}).
+        _g = prep_segments.retake_gain(a or None)
+        r["OARetakeGain"] = "" if _g is None else _g
+        r["PreARateLine"] = prep_segments.rate_line(course, a or None)
 
     @staticmethod
     def _apply_plan_columns(r: dict, plan, course: str) -> None:
@@ -21242,6 +21269,9 @@ class App:
             # course has no study map or the student missed nothing.
             "study_focus": _first("StudyFocus", "Study Focus"),
             "study_reading": _first("StudyReading", "Study Reading"),
+            # Band pass-rate sentence (src/prep_segments.rate_line) — blank
+            # below show_rate_from, after an OA, or for other courses.
+            "prea_rate_line": _first("PreARateLine"),
         }
 
     def _offcaseload_open_context(self) -> Optional[dict]:
@@ -22564,8 +22594,11 @@ class App:
                         name=nm, label=(fd.get("label") or nm).strip(),
                         type=(fd.get("type") or "text").strip() or "text"))
                 if steps or fields:
+                    # The editor doesn't show params (thresholds) — keep them.
+                    _old = (self.success_paths or {}).get(course)
                     new_paths[course] = SuccessPath(
-                        course=course, steps=steps, fields=fields)
+                        course=course, steps=steps, fields=fields,
+                        params=dict(getattr(_old, "params", {}) or {}))
             self.success_paths = new_paths
             self._save_yaml()
             self._append_log(
@@ -26020,6 +26053,7 @@ class App:
                 return
             all_status = sp.all_step_status()
             all_fields = sp.all_field_values()
+            all_dates = sp.all_step_done_dates()
         except Exception:
             return
         # Normalize course keys once; remember the original (DB-logged) code too.
@@ -26043,8 +26077,11 @@ class App:
                       or all_status.get((sid, orig_course)) or {})
             fields = (all_fields.get((sid, rc))
                       or all_fields.get((sid, orig_course)) or {})
+            dates = (all_dates.get((sid, rc))
+                     or all_dates.get((sid, orig_course)) or {})
             try:
-                computed = sp.compute_steps(path.steps, row, events, fields)
+                computed = sp.compute_steps(path.steps, row, events, fields,
+                                            dates=dates)
             except Exception:
                 continue
             for st in computed:

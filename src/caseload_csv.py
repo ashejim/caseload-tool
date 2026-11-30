@@ -132,6 +132,12 @@ DISPLAY_TO_CSV: dict[str, str] = {
     # While an OA approval request is open: the suggested answer from the
     # prep segment (Approve / Check first / Hold / Escalate) + why.
     "Approval Suggestion": "ApprovalSuggestion",
+    # OA attempt-2 score minus attempt-1 (blank until two scored attempts);
+    # under the stall_gain setting (8) predicts a stall.
+    "OA Retake Gain": "OARetakeGain",
+    # The band pass-rate sentence quoted in follow-up emails (blank when not
+    # shown) — the {{prea_rate_line}} email variable.
+    "Pre-A Rate Line": "PreARateLine",
     # What to study (src/study_plan, from the FIRST pre-A sitting's misses +
     # the course's local study map): top topics with concepts, and their
     # main zyBook sections. Also the {{study_focus}} / {{study_reading}}
