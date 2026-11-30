@@ -5230,8 +5230,11 @@ class CaseloadPanel:
             text_color=("gray35", "gray70"),
         ).grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 2))
         done_n = sum(1 for s in computed if s["status"] == "done")
+        # The path is only as fresh as the assessment import behind it.
+        _asof = self._cell(row, "AssessAsOf")
         ctk.CTkLabel(
-            frame, text=f"{done_n} of {len(computed)} done", anchor="e",
+            frame, text=f"{done_n} of {len(computed)} done"
+            + (f" · data as of {_asof}" if _asof else ""), anchor="e",
             font=ctk.CTkFont(size=10), text_color=("gray45", "gray60"),
         ).grid(row=0, column=0, sticky="e", padx=8, pady=(6, 2))
 
@@ -20524,6 +20527,7 @@ class App:
         _g = prep_segments.retake_gain(a or None)
         r["OARetakeGain"] = "" if _g is None else _g
         r["PreARateLine"] = prep_segments.rate_line(course, a or None)
+        r["AssessAsOf"] = (a or {}).get("as_of") or ""
 
     @staticmethod
     def _apply_plan_columns(r: dict, plan, course: str) -> None:

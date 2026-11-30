@@ -62,6 +62,8 @@ def test_summarize_merges_and_hints_attempt_four():
     pre = [{"n": 1, "date": "2026-07-20", "pct": 58, "passed": False},
            {"n": 2, "date": "2026-10-10", "pct": 80, "passed": True}]
     ri = asum.roster_index(ROSTER)[("555555", "C949")]
+    s = asum.summarize("C949", dict(ca, updated_at="2026-11-29T13:00:00"), pre, ri)
+    assert s["as_of"] == "2026-11-29"            # 'data as of' on the path panel
     s = asum.summarize("C949", ca, pre, ri)
     assert s["cut"] == 74 and s["oa"]["used"] == 3 and not s["oa"]["passed"]
     assert [t["score"] for t in s["oa"]["sittings"]] == [61, 66, 70]

@@ -243,6 +243,10 @@ def summarize(course: str, ca: Optional[dict], pre_rows: list,
         return None
     return {
         "course": course, "cut": _int(oa.get("cut")), "oa_code": oa.get("code") or "",
+        # When this student's assessment data was last refreshed (full import
+        # or the light approval check) — 'data as of' on the success path.
+        "as_of": max(str(a.get("_checked_at") or ""),
+                     str(ca.get("updated_at") or ""))[:10],
         "oa": {"used": used, "max": OA_MAX, "passed": passed, "sittings": sit,
                "next": nxt, "approval": approval},
         "pre": {"sittings": pre_n, "rows": pre[-8:],

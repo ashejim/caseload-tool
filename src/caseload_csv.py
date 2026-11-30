@@ -138,6 +138,8 @@ DISPLAY_TO_CSV: dict[str, str] = {
     # The band pass-rate sentence quoted in follow-up emails (blank when not
     # shown) — the {{prea_rate_line}} email variable.
     "Pre-A Rate Line": "PreARateLine",
+    # When the student's assessment data was last refreshed (YYYY-MM-DD).
+    "Assessment Data As Of": "AssessAsOf",
     # What to study (src/study_plan, from the FIRST pre-A sitting's misses +
     # the course's local study map): top topics with concepts, and their
     # main zyBook sections. Also the {{study_focus}} / {{study_reading}}
