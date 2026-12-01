@@ -5307,7 +5307,10 @@ class CaseloadPanel:
             rest = [st for st in group if st not in live]
             if rest:
                 grow[0] += 1
-                head = "Not now: " if live else "One of: "
+                head = ("Not now: " if live else
+                        "Skipped (already past this): "
+                        if all(st["status"] == "skipped" for st in rest)
+                        else "One of: ")
                 ol = ctk.CTkLabel(
                     frame, text=head + " · ".join(st["description"] for st in rest),
                     anchor="w", justify="left", wraplength=210,
@@ -5368,7 +5371,9 @@ class CaseloadPanel:
         muted when the stage doesn't apply (yet)."""
         grow[0] += 1
         sts = {st["status"] for st in group}
-        if "due" in sts:
+        if sts == {"skipped"}:
+            glyph, color = "⊘", ("gray50", "gray55")
+        elif "due" in sts:
             glyph, color = "▶", ("#1a73e8", "#79b8ff")
         elif "done" in sts:
             glyph, color = "✓", ("#2e7d32", "#7bd88f")
@@ -20608,6 +20613,10 @@ class App:
         # rate sentence for follow-up emails ({{prea_rate_line}}).
         _g = prep_segments.retake_gain(a or None)
         r["OARetakeGain"] = "" if _g is None else _g
+        # How far along the OA a student is, for success-path skip rules
+        # (skip a stage once it's behind them): 0 = no OA result yet, N = N
+        # failed attempts so far, 9 = passed. Blank without assessment data.
+        r["OAStage"] = prep_segments.oa_stage(a or None)
         r["PreARateLine"] = prep_segments.rate_line(course, a or None)
         r["AssessAsOf"] = (a or {}).get("as_of") or ""
 

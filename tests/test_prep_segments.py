@@ -53,6 +53,8 @@ def test_segments_follow_v2_spec():
     for g in ps.SEGMENTS:
         assert ps.guidance("C949", g), g
     assert ps.retake_gain(S(80, oa_sits=[65, 70])) == 5
+    assert ps.oa_stage(S(80)) == 0 and ps.oa_stage(S(80, oa_sits=[60, 65])) == 2
+    assert ps.oa_stage(S(80, oa_sits=[60], passed=True)) == 9 and ps.oa_stage(None) == ""
     assert ps.retake_gain(S(80, oa_sits=[65])) is None
 
 

@@ -97,8 +97,16 @@ def test_v2_starter_routes_each_segment():
         for seg, step in want.items():
             c = sp.compute_steps(p.steps, {"PrepSegment": seg}, {}, {})
             assert next(x["id"] for x in c if x["is_next"]) == step, seg
-        c = sp.compute_steps(p.steps, {"PrepSegment": "Passed", "OAPassed": "Yes"}, {}, {})
+        c = sp.compute_steps(p.steps, {"PrepSegment": "Passed", "OAPassed": "Yes",
+                                       "OAStage": 9}, {}, {})
         assert [x["id"] for x in c if x["status"] == "due"] == ["oa_pass"]
+        assert all(x["status"] == "skipped" for x in c if x["id"] != "oa_pass")
+        # Straight to the OA, now on retake 2: earlier stages are skipped.
+        c = {x["id"]: x["status"] for x in sp.compute_steps(
+            p.steps, {"PrepSegment": "OA fail #2 near", "OAStage": 2}, {}, {})}
+        assert c["prea_strong"] == c["readiness_check"] == c["oa_fail1_near"] == "skipped"
+        assert c["welcome"] == "skipped" and c["oa_fail2_near"] == "due"
+        assert c["oa_fail3"] == "blocked"
         # Every Prep Segment value a gate names is a real v2 segment.
         vals = {v.strip() for s in p.steps for g in s.gate
                 if g.get("column") == "Prep Segment"

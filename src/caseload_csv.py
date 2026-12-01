@@ -135,6 +135,9 @@ DISPLAY_TO_CSV: dict[str, str] = {
     # OA attempt-2 score minus attempt-1 (blank until two scored attempts);
     # under the stall_gain setting (8) predicts a stall.
     "OA Retake Gain": "OARetakeGain",
+    # 0 = no OA result yet, N = N failed attempts, 9 = passed (success-path
+    # skip rules: skip a stage once it's behind the student).
+    "OA Stage": "OAStage",
     # The band pass-rate sentence quoted in follow-up emails (blank when not
     # shown) — the {{prea_rate_line}} email variable.
     "Pre-A Rate Line": "PreARateLine",

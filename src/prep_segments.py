@@ -90,6 +90,18 @@ def _oa_state(a: dict) -> tuple:
     return max(len(sits), int(oa.get("used") or 0)), sits
 
 
+def oa_stage(a: Optional[dict]):
+    """0 = no OA result yet, N = N failed attempts so far, 9 = passed; ''
+    without assessment data. Lets a success path skip a stage once it's
+    behind the student (e.g. the pre-A follow-up for someone who went
+    straight to the OA)."""
+    if not a:
+        return ""
+    if (a.get("oa") or {}).get("passed"):
+        return 9
+    return _oa_state(a)[0]
+
+
 def retake_gain(a: Optional[dict]) -> Optional[int]:
     """OA attempt-2 score minus attempt-1 score (None until two scored
     attempts)."""
