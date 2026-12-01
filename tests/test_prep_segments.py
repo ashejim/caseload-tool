@@ -46,7 +46,7 @@ def test_segments_follow_v2_spec():
     assert seg("C949", S(80, oa_sits=[50, 60])) == "OA fail #2 far"   # gain 10
     assert seg("C949", S(80, oa_sits=[65, 70])) == "Stall risk"       # gain 5 < 8
     assert seg("C949", S(80, oa_sits=[None])) == "Import data"
-    assert seg("C949", S(80, oa_sits=[60, 65, 70])) == "Heading to 4th"
+    assert seg("C949", S(80, oa_sits=[60, 65, 70])) == "OA fail #3"
     assert seg("C949", S(80, oa_sits=[60, 65, 70, 72])) == "Attempt 4 fail"
     assert seg("C949", S(80, oa_sits=[60], passed=True)) == "Passed"
     assert seg("C769", S(80)) == "" and seg("C949", None) == ""
@@ -119,48 +119,50 @@ def test_params_load_from_yaml_and_round_trip():
 
 
 def test_approval_suggestion_and_columns():
-    req = S(82)
-    req["oa"]["approval"] = "Student Requested Approval"
     A = ps.approval_suggestion
+    # The FIRST OA attempt needs no approval: no suggestion before a fail.
+    for pre in (S(82), S(100), S(70), S(40), S(sittings=0)):
+        assert A("C949", pre) == ("", "")
+    req = S(80, oa_sits=[68])                       # OA fail #1 near, retake asked
+    req["oa"]["approval"] = "Student Requested Approval"
     assert ps.approval_pending(req) and not ps.approval_pending(S(82))
-    assert A("C949", req) == ("Check first", "Form P ≥ 80")
-    assert A("C949", req, fields={"formp_score": "85"})[0] == "Approve"
-    assert A("C949", req, fields={"formp_score": "70"})[0] == "Check first"
-    assert A("C949", S(100))[0] == "Check first"                     # verify 96+
-    assert A("C949", S(70))[0] == "Hold"
-    assert A("C949", S(70), fields={"practice_check": "1"})[0] == "Approve"
-    assert A("C949", S(40))[0] == "Hold" and A("C949", S(sittings=0))[0] == "Hold"
-    # OA fails: a live appointment is required from attempt 2.
-    near = S(80, oa_sits=[68])
-    assert A("C949", near)[0] == "Hold" and "live appointment" in A("C949", near)[1]
-    assert A("C949", near, fields={"live_appt_date": "2026-12-01"})[0] == "Check first"
-    assert A("C949", near, fields={"live_appt_date": "2026-12-01",
-                                   "readiness_cleared": "1"})[0] == "Approve"
+    # A live appointment is required from attempt 2.
+    assert A("C949", req)[0] == "Hold" and "live appointment" in A("C949", req)[1]
+    assert A("C949", req, fields={"live_appt_date": "2026-12-01"})[0] == "Check first"
+    assert A("C949", req, fields={"live_appt_date": "2026-12-01",
+                                  "readiness_cleared": "1"})[0] == "Approve"
     far = S(80, oa_sits=[60])
     assert A("C949", far, fields={"live_appt_date": "x"})[0] == "Hold"
+    third = S(80, oa_sits=[60, 65, 70])
+    assert ps.segment("C949", third) == "OA fail #3"
+    assert A("C949", third, fields={"live_appt_date": "x"})[0] == "Check first"
+    assert A("C949", third, fields={"live_appt_date": "x", "formp_score": "85",
+                                    "practice_check": "true"})[0] == "Approve"
     assert A("C949", S(80, oa_sits=[60, 65, 70, 72]))[0] == "Escalate"
     assert A("C949", S(80, oa_sits=[60], passed=True)) == ("", "")
     assert A("C769", S(80)) == ("", "")
     lines = ps.readiness_lines("C949", req)
-    assert lines[0][0].startswith("OA approval requested — suggestion: Check first")
+    assert lines[0][0].startswith("OA approval requested — suggestion: Hold")
     assert not ps.readiness_lines("C949", S(82))[0][0].startswith("OA approval")
     # Rate line: shown at/above 67 before any OA; never below or after an OA.
     assert "about 6 in 10" in ps.rate_line("C949", S(82))
     assert "about 5 in 10" in ps.rate_line("C949", S(70))
-    assert ps.rate_line("C949", S(62)) == "" and ps.rate_line("C949", near) == ""
+    assert ps.rate_line("C949", S(62)) == "" and ps.rate_line("C949", req) == ""
     spec = importlib.util.spec_from_file_location(
         "launcher_ps_appr", os.path.join(ROOT, "scripts", "launcher.py"))
     L = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(L)
-    r, q = {}, {}
-    L.App._apply_assess_columns(r, req, course="C949", fields={"formp_score": 90})
+    r, q, pa = {}, {}, {}
+    L.App._apply_assess_columns(r, req, course="C949",
+                                fields={"live_appt_date": "2026-12-01",
+                                        "readiness_cleared": "true"})
     L.App._apply_assess_columns(q, S(80, oa_sits=[65, 70]), course="C949")
+    L.App._apply_assess_columns(pa, S(82), course="C949")
     assert r["ApprovalSuggestion"].startswith("Approve — ") and q["ApprovalSuggestion"] == ""
     assert q["OARetakeGain"] == 5 and r["OARetakeGain"] == ""
-    assert "6 in 10" in r["PreARateLine"] and q["PreARateLine"] == ""
+    assert "6 in 10" in pa["PreARateLine"] and q["PreARateLine"] == ""
     assert L.App._ctx_from_csv_row(None, {"Name": "A B", "PreARateLine": "x"})[
         "prea_rate_line"] == "x"
-
 
 def test_c949_views_filter_the_right_rows():
     # The local starter views (docs_private/c949_views.yaml) against the real

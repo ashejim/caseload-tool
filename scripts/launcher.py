@@ -5229,18 +5229,25 @@ class CaseloadPanel:
             font=ctk.CTkFont(size=11, weight="bold"),
             text_color=("gray35", "gray70"),
         ).grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 2))
-        done_n = sum(1 for s in computed if s["status"] == "done")
+        # Progress counts STAGES (a branch group is one situation), not
+        # every alternative step.
+        _groups = self._sp_stage_groups(computed)
+        done_n = sum(1 for _g, sts in _groups
+                     if any(x["status"] == "done" for x in sts))
         # The path is only as fresh as the assessment import behind it.
         _asof = self._cell(row, "AssessAsOf")
         ctk.CTkLabel(
-            frame, text=f"{done_n} of {len(computed)} done"
+            frame, text=f"{done_n} of {len(_groups)} done"
             + (f" · data as of {_asof}" if _asof else ""), anchor="e",
             font=ctk.CTkFont(size=10), text_color=("gray45", "gray60"),
         ).grid(row=0, column=0, sticky="e", padx=8, pady=(6, 2))
 
         # Captured for the per-step edit menu (Mark done / Skip / Reset).
         self._sp_sid, self._sp_course = sid, course
-        for i, st in enumerate(computed, start=1):
+        grow = [0]          # next grid row in the frame
+
+        def draw_step(st, indent=0):
+            grow[0] += 1
             glyph, lc, dc, dim = self._PATH_STATUS_STYLE.get(
                 st["status"], ("•", "gray55", "gray55", True))
             is_next = st["is_next"]
@@ -5248,20 +5255,21 @@ class CaseloadPanel:
                 frame, fg_color=(("#e8f0fe", "#1f3a5f") if is_next
                                  else "transparent"),
                 corner_radius=4)
-            rowf.grid(row=i, column=0, sticky="ew", padx=6,
-                      pady=(0, 2 if i == len(computed) else 0))
+            rowf.grid(row=grow[0], column=0, sticky="ew", padx=(6 + indent, 6),
+                      pady=0)
             rowf.grid_columnconfigure(1, weight=1)
-            gl = ctk.CTkLabel(
-                rowf, text=glyph, width=18, text_color=(lc, dc),
-                font=ctk.CTkFont(size=13, weight="bold"))
-            gl.grid(row=0, column=0, sticky="w", padx=(6, 2), pady=1)
             label = st["description"]
             if st["status"] == "skipped":
                 label += "  (skipped)"
             if st["status"] == "blocked" and st.get("gated"):
                 glyph, dim = "·", True       # not now (its condition) — muted
+            gl = ctk.CTkLabel(
+                rowf, text=glyph, width=18, text_color=(lc, dc),
+                font=ctk.CTkFont(size=13, weight="bold"))
+            gl.grid(row=0, column=0, sticky="w", padx=(6, 2), pady=1)
             tl = ctk.CTkLabel(
-                rowf, text=label, anchor="w", justify="left", wraplength=188,
+                rowf, text=label, anchor="w", justify="left",
+                wraplength=188 - indent,
                 font=ctk.CTkFont(size=12,
                                  weight="bold" if is_next else "normal"),
                 text_color=(("gray55", "gray55") if dim else ("gray20", "gray90")))
@@ -5279,11 +5287,43 @@ class CaseloadPanel:
                        lambda e, s=st: self._open_step_menu(s, e))
                 if tip:
                     _attach_tooltip(w, tip)
+
+        # Steps sharing a stage are BRANCHES of one situation: one header,
+        # the branch(es) that apply (Due / Done) in full, the rest folded into
+        # one muted line (hover = each branch's condition; click = menu).
+        for stage, group in self._sp_stage_groups(computed):
+            if not stage or len(group) == 1:
+                if stage:
+                    self._sp_stage_header(frame, grow, stage, group)
+                    draw_step(group[0], indent=12)
+                else:
+                    draw_step(group[0])
+                continue
+            self._sp_stage_header(frame, grow, stage, group)
+            live = [st for st in group if st["status"] in ("due", "done")
+                    or (st["status"] == "skipped" and not st.get("auto_skipped"))]
+            for st in live:
+                draw_step(st, indent=12)
+            rest = [st for st in group if st not in live]
+            if rest:
+                grow[0] += 1
+                head = "Not now: " if live else "One of: "
+                ol = ctk.CTkLabel(
+                    frame, text=head + " · ".join(st["description"] for st in rest),
+                    anchor="w", justify="left", wraplength=210,
+                    font=ctk.CTkFont(size=11), cursor="hand2",
+                    text_color=("gray50", "gray55"))
+                ol.grid(row=grow[0], column=0, sticky="ew", padx=(26, 6), pady=(0, 2))
+                _attach_tooltip(ol, "\n".join(
+                    f"{st['description']} — when {st['gate_text'] or 'previous step done'}"
+                    for st in rest) + "\n(click to mark one done / skip it)")
+                ol.bind("<Button-1>", lambda e, r=rest: self._sp_branch_menu(r, e))
+        computed_rows = grow[0]
         # Path fields (Form P score, live appointment, …): click to edit;
         # checkboxes toggle. They feed the step gates and the approval
         # suggestion.
         if getattr(path, "fields", None) and sid:
-            r0 = len(computed) + 1
+            r0 = computed_rows + 1
             ctk.CTkLabel(
                 frame, text="Fields", anchor="w",
                 font=ctk.CTkFont(size=11, weight="bold"),
@@ -5309,6 +5349,48 @@ class CaseloadPanel:
             ctk.CTkLabel(frame, text="", height=4).grid(
                 row=r0 + len(path.fields) + 1, column=0)
         frame.grid()
+
+    @staticmethod
+    def _sp_stage_groups(computed: list) -> list:
+        """[(stage, [steps])] — consecutive steps sharing a stage name grouped
+        (an unstaged step is its own group, stage '')."""
+        out: list = []
+        for st in computed:
+            stg = st.get("stage") or ""
+            if stg and out and out[-1][0] == stg:
+                out[-1][1].append(st)
+            else:
+                out.append((stg, [st]))
+        return out
+
+    def _sp_stage_header(self, frame, grow, stage: str, group: list) -> None:
+        """A stage's header line: ▶ when a branch is Due, ✓ when one is Done,
+        muted when the stage doesn't apply (yet)."""
+        grow[0] += 1
+        sts = {st["status"] for st in group}
+        if "due" in sts:
+            glyph, color = "▶", ("#1a73e8", "#79b8ff")
+        elif "done" in sts:
+            glyph, color = "✓", ("#2e7d32", "#7bd88f")
+        else:
+            glyph, color = "·", ("gray55", "gray55")
+        ctk.CTkLabel(
+            frame, text=f"{glyph}  {stage}",
+            anchor="w", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=color,
+        ).grid(row=grow[0], column=0, sticky="ew", padx=8, pady=(4, 0))
+
+    def _sp_branch_menu(self, steps: list, event) -> None:
+        """Menu over a stage's folded branches: pick one to open its usual
+        Mark done / Skip / Reset menu."""
+        menu = tk.Menu(self.frame, tearoff=0)
+        for st in steps:
+            menu.add_command(label=st["description"],
+                             command=lambda s=st: self._open_step_menu(s, event))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def _edit_path_field(self, sid: str, course: str, pf, current: str) -> None:
         """Edit one success-path field for the shown student (checkbox =
@@ -22407,7 +22489,8 @@ class App:
                            for f in p.fields],
                 "steps": [dict(id=s.id, description=s.description,
                                action=s.action, gate=_copy.deepcopy(s.gate),
-                               skip_when=_copy.deepcopy(s.skip_when))
+                               skip_when=_copy.deepcopy(s.skip_when),
+                               stage=getattr(s, "stage", "") or "")
                           for s in p.steps],
             }
         caseload_courses = sorted({
@@ -22435,16 +22518,17 @@ class App:
         dlg.grid_rowconfigure(1, weight=1)
 
         state = {"course": None}
-        step_widgets: list = []   # (step_dict, desc_entry, action_combo)
+        step_widgets: list = []   # (step_dict, desc_entry, action_combo, stage_combo)
         field_widgets: list = []  # (field_dict, name_entry, label_entry, type_combo)
 
         def course_choices():
             return sorted(set(work.keys()) | set(caseload_courses))
 
         def sync_from_widgets():
-            for sd, de, ac in step_widgets:
+            for sd, de, ac, sc in step_widgets:
                 sd["description"] = de.get().strip()
                 sd["action"] = ac.get().strip()
+                sd["stage"] = sc.get().strip()
             for fd, ne, le, tc in field_widgets:
                 fd["name"] = ne.get().strip()
                 fd["label"] = le.get().strip()
@@ -22522,8 +22606,10 @@ class App:
 
         def add_step():
             sync_from_widgets()
+            prev = (cur()["steps"] or [{}])[-1].get("stage", "")
             cur()["steps"].append(
-                dict(id="", description="", action="", gate=[], skip_when=[]))
+                dict(id="", description="", action="", gate=[], skip_when=[],
+                     stage=prev))
             redraw()
 
         def edit_cond(sd, key, label):
@@ -22563,7 +22649,32 @@ class App:
                 font=ctk.CTkFont(size=13, weight="bold"),
             ).grid(row=r, column=0, sticky="w", padx=6, pady=(4, 2))
             r += 1
+            ctk.CTkLabel(
+                body, text="Give consecutive steps the same Stage to make them "
+                "branches of one situation (e.g. 'Pre-A result' → one step per "
+                "outcome); each branch's Gate says when it applies.",
+                anchor="w", justify="left", wraplength=700,
+                font=ctk.CTkFont(size=11), text_color=("gray40", "gray65"),
+            ).grid(row=r, column=0, sticky="w", padx=6, pady=(0, 4))
+            r += 1
+            stage_names = list(dict.fromkeys(
+                x.get("stage", "") for x in cur()["steps"] if x.get("stage")))
+            prev_stage = None
             for i, sd in enumerate(cur()["steps"]):
+                stg = sd.get("stage", "") or ""
+                if stg and stg != prev_stage:
+                    nb = 0
+                    for x in cur()["steps"][i:]:
+                        if (x.get("stage") or "") != stg:
+                            break
+                        nb += 1
+                    ctk.CTkLabel(
+                        body, text=f"▾ {stg}" + (f"   ({nb} steps)" if nb > 1 else ""),
+                        anchor="w", font=ctk.CTkFont(size=12, weight="bold"),
+                        text_color=("#3b4ab3", "#9aa5ff"),
+                    ).grid(row=r, column=0, sticky="w", padx=6, pady=(8, 0))
+                    r += 1
+                prev_stage = stg
                 fr = ctk.CTkFrame(body)
                 fr.grid(row=r, column=0, sticky="ew", padx=4, pady=3)
                 fr.grid_columnconfigure(1, weight=1)
@@ -22600,7 +22711,13 @@ class App:
                     bar, text=f"Skip-when ({nskip})" if nskip else "Skip-when (none)",
                     width=140, command=lambda s=sd: edit_cond(s, "skip_when", "Skip-when"),
                     **SECONDARY_BTN_KWARGS).pack(side="left")
-                step_widgets.append((sd, desc, action_combo))
+                ctk.CTkLabel(bar, text="Stage:").pack(side="left", padx=(10, 0))
+                stage_combo = ctk.CTkComboBox(
+                    bar, width=150, values=[""] + stage_names,
+                    command=lambda _v=None: (sync_from_widgets(), redraw()))
+                stage_combo.set(stg)
+                stage_combo.pack(side="left", padx=(4, 0))
+                step_widgets.append((sd, desc, action_combo, stage_combo))
             ctk.CTkButton(body, text="+ Add step", width=120, command=add_step,
                           **SECONDARY_BTN_KWARGS).grid(row=r, column=0, sticky="w", padx=6, pady=(2, 10))
             r += 1
@@ -22657,7 +22774,8 @@ class App:
                         id=sid, description=sd.get("description", "").strip(),
                         action=sd.get("action", "").strip(),
                         gate=list(sd.get("gate") or []),
-                        skip_when=list(sd.get("skip_when") or [])))
+                        skip_when=list(sd.get("skip_when") or []),
+                        stage=(sd.get("stage") or "").strip()))
                 fields, fnames = [], set()
                 for fd in bd["fields"]:
                     nm = (fd.get("name") or "").strip()

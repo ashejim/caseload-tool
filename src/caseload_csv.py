@@ -126,8 +126,8 @@ DISPLAY_TO_CSV: dict[str, str] = {
     "Weakest Competency": "WeakestCompetency",     # latest coaching report
     "Pre-A Recursion %": "PreARecursionPct",       # first sitting, C949
     "Pre-A Big-O %": "PreABigOPct",                # first sitting, C949
-    # OA prep segment (src/prep_segments: C949 prep plan) — 1A / 1B / 2A–2C /
-    # OA fail near|far / Heading to 4th / Passed …; blank for other courses.
+    # OA prep segment (src/prep_segments: C949 success path v2) — New /
+    # Strong / … / OA fail #1-3 / Passed; blank for other courses.
     "Prep Segment": "PrepSegment",
     # While an OA approval request is open: the suggested answer from the
     # prep segment (Approve / Check first / Hold / Escalate) + why.

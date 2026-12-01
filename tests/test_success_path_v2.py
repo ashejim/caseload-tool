@@ -92,7 +92,7 @@ def test_v2_starter_routes_each_segment():
                 "Passed (close)": "prea_close", "Near miss": "prea_near",
                 "Focused": "prea_focused", "Foundations": "prea_foundations",
                 "OA fail #1 near": "oa_fail1_near", "OA fail #2 far": "oa_fail2_far",
-                "Stall risk": "oa_stall_risk", "Heading to 4th": "heading_4th",
+                "Stall risk": "oa_stall_risk", "OA fail #3": "oa_fail3",
                 "Attempt 4 fail": "attempt4_escalate"}
         for seg, step in want.items():
             c = sp.compute_steps(p.steps, {"PrepSegment": seg}, {}, {})
@@ -106,6 +106,25 @@ def test_v2_starter_routes_each_segment():
         assert vals <= set(ps.SEGMENTS), vals - set(ps.SEGMENTS)
     finally:
         ps.set_params("C949", None)
+
+
+def test_stages_load_save_and_group():
+    from scripts import launcher
+    d = Path(tempfile.mkdtemp())
+    y = d / "scenarios.yaml"
+    y.write_text("success_paths:\n  C949:\n    steps:\n"
+                 "    - {id: a, stage: Pre-A result, description: A}\n"
+                 "    - {id: b, stage: Pre-A result, description: B}\n"
+                 "    - {id: c, description: C}\n", encoding="utf-8")
+    p = scenarios.load_success_paths(y)["C949"]
+    assert [s.stage for s in p.steps] == ["Pre-A result", "Pre-A result", ""]
+    out = scenarios.success_path_to_dict(p)["steps"]
+    assert out[0]["stage"] == "Pre-A result" and "stage" not in out[2]
+    c = sp.compute_steps(p.steps, {}, {}, {})
+    assert [x["stage"] for x in c] == ["Pre-A result", "Pre-A result", ""]
+    g = launcher.CaseloadPanel._sp_stage_groups(c)
+    assert [(s, [x["id"] for x in sts]) for s, sts in g] == [
+        ("Pre-A result", ["a", "b"]), ("", ["c"])]
 
 
 def test_shared_action_marks_only_the_due_step():

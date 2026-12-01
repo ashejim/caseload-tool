@@ -445,6 +445,10 @@ class PathStep:
     action: str = ""
     gate: list[dict] = field(default_factory=list)
     skip_when: list[dict] = field(default_factory=list)
+    # Optional stage name: consecutive steps sharing one are BRANCHES of a
+    # single situation (e.g. "Pre-A result" → six alternatives) and the
+    # viewer shows them as one group with the branch that applies.
+    stage: str = ""
 
 
 @dataclass
@@ -484,6 +488,7 @@ def _path_step_from_dict(d) -> Optional[PathStep]:
         action=str(d.get("action", "") or ""),
         gate=[g for g in (d.get("gate") or []) if isinstance(g, dict)],
         skip_when=[g for g in (d.get("skip_when") or []) if isinstance(g, dict)],
+        stage=str(d.get("stage", "") or "").strip(),
     )
 
 
@@ -564,6 +569,7 @@ def success_path_to_dict(p: SuccessPath) -> dict:
                 "action": s.action,
                 "gate": [_pred_out(g) for g in s.gate],
                 "skip_when": [_pred_out(g) for g in s.skip_when],
+                **({"stage": s.stage} if s.stage else {}),
             }
             for s in p.steps
         ],

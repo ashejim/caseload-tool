@@ -117,7 +117,7 @@ def segment(course: str, a: Optional[dict], *,
         if fails >= 4:
             return "Attempt 4 fail"
         if fails == 3:
-            return "Heading to 4th"
+            return "OA fail #3"
         g = retake_gain(a)
         if fails == 2 and g is not None and g < r["stall_gain"]:
             return "Stall risk"
@@ -148,7 +148,7 @@ def segment(course: str, a: Optional[dict], *,
 SEGMENTS = ["New (no pre-A)", "Pre-A unverified (96+)", "Strong",
             "Passed (close)", "Near miss", "Focused", "Foundations",
             "OA fail #1 near", "OA fail #1 far", "OA fail #2 near",
-            "OA fail #2 far", "Stall risk", "Heading to 4th", "Attempt 4 fail",
+            "OA fail #2 far", "Stall risk", "OA fail #3", "Attempt 4 fail",
             "Passed", "Import data"]
 PREA_PASS_SEGMENTS = ("Pre-A unverified (96+)", "Strong", "Passed (close)")
 
@@ -181,8 +181,8 @@ _GUIDANCE = {
     "Stall risk": "Second attempt gained under {stall_gain} points (stallers "
                   "gain ~+3, eventual passers ~+10): one-to-one now — don't "
                   "wait for a third fail; CC the PM.",
-    "Heading to 4th": "3 fails — the last routine attempt: one-to-one + Form P "
-                      "+ practice Forms, live appointment.",
+    "OA fail #3": "3 fails — the last routine attempt: one-to-one + Form P + "
+                  "practice Forms, live appointment.",
     "Attempt 4 fail": "Needs special permission for attempts 5–6 — individual "
                       "plan; escalate and document what was tried.",
     "Import data": "Import their assessment data (l360assess / course watch) "
@@ -196,7 +196,7 @@ def guidance(course: str, seg: str) -> str:
     if not r or not seg:
         return ""
     key = seg
-    if seg.startswith("OA fail #"):
+    if seg.startswith("OA fail #") and seg[-4:] in ("near", " far"):
         key = "OA fail near" if seg.endswith("near") else "OA fail far"
     t = _GUIDANCE.get(key, "")
     return t.format(**{**r, "far": r["oa_near_within"] + 1}) if t else ""
@@ -220,7 +220,8 @@ def approval_suggestion(course: str, a: Optional[dict], *,
     not a rule. Reads the success-path fields when given: formp_score (vs
     formp_bar), practice_check, live_appt_date (needed before attempt ≥
     live_appt_from_attempt) and readiness_cleared (the CI's final call).
-    ("", "") for courses without rules or a passed / unplaced student."""
+    ("", "") for courses without rules, a passed / unplaced student, or one
+    with no OA fail yet — the FIRST attempt needs no approval."""
     r = rules_for(course)
     seg = segment(course, a)
     if not r or not seg or seg == "Passed":
@@ -231,6 +232,8 @@ def approval_suggestion(course: str, a: Optional[dict], *,
     formp_ok = formp is not None and formp >= bar
     cleared, practice = _yes(f.get("readiness_cleared")), _yes(f.get("practice_check"))
     fails, _s = _oa_state(a or {})
+    if not fails and seg != "Import data":
+        return ("", "")
     need_live = (fails > 0 and fails + 1 >= int(r["live_appt_from_attempt"])
                  and not str(f.get("live_appt_date") or "").strip())
     fp = f"Form P {formp:g}" if formp is not None else ""
@@ -263,6 +266,10 @@ def approval_suggestion(course: str, a: Optional[dict], *,
         return ("Hold", "focused study first; readiness check before approval")
     if seg == "Foundations":
         return ("Hold", "prerequisite gaps first; check-ins")
+    if seg == "OA fail #3":
+        if formp_ok and practice:
+            return ("Approve", f"{fp} ≥ {bar} and practice Forms cleared")
+        return ("Check first", "one-to-one + Form P + practice Forms")
     if seg.startswith("OA fail #") and seg.endswith("near"):
         return ("Check first", f"last OA within {r['oa_near_within']} of the cut "
                 "— targeted review, then approve")
@@ -271,10 +278,6 @@ def approval_suggestion(course: str, a: Optional[dict], *,
                 "focused plan + practice-Forms / Form P check first")
     if seg == "Stall risk":
         return ("Hold", "small retake gain — one-to-one now")
-    if seg == "Heading to 4th":
-        if formp_ok and practice:
-            return ("Approve", f"{fp} ≥ {bar} and practice Forms cleared")
-        return ("Check first", "one-to-one + Form P + practice Forms")
     return ("", "")
 
 
@@ -286,7 +289,7 @@ _LEVEL = {"Passed": "ok", "Strong": "ok", "Pre-A unverified (96+)": "mid",
           "Passed (close)": "mid", "Near miss": "mid", "Focused": "bad",
           "Foundations": "bad", "OA fail #1 near": "mid", "OA fail #2 near": "mid",
           "OA fail #1 far": "bad", "OA fail #2 far": "bad", "Stall risk": "bad",
-          "Heading to 4th": "bad", "Attempt 4 fail": "bad"}
+          "OA fail #3": "bad", "Attempt 4 fail": "bad"}
 
 
 def rate_line(course: str, a: Optional[dict]) -> str:
@@ -296,7 +299,7 @@ def rate_line(course: str, a: Optional[dict]) -> str:
     lower scorers get encouraging framing without a number."""
     r = rules_for(course)
     seg = segment(course, a)
-    if not r or not a or seg.startswith(("OA", "Stall", "Heading", "Attempt")):
+    if not r or not a or seg.startswith(("OA", "Stall", "Attempt")):
         return ""
     p = (((a.get("pre") or {}).get("first")) or {}).get("pct")
     rate = (r.get("band_rates") or {}).get(seg)
