@@ -27626,14 +27626,102 @@ class App:
         except Exception:
             pass
 
-    def _lock_vault_on_exit(self) -> None:
+    def _quiesce_tk(self) -> None:
+        """Cancel every pending root `after` job and make new ones no-ops, so
+        no scheduled work (job steps, worker result callbacks) runs once
+        closing has begun — the closing window still draws via update()."""
+        try:
+            for aid in self.root.tk.call("after", "info"):
+                try:
+                    self.root.after_cancel(aid)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            self.root.after = lambda *a, **k: None
+            self.root.after_idle = lambda *a, **k: None
+        except Exception:
+            pass
+
+    def _show_closing_window(self):
+        """Hide the main window and show a small topmost 'Closing
+        CaseloadNotes' window; returns say(text) to update its step line.
+        Its close box does nothing — closing is already under way."""
+        lbl = None
+        try:
+            for w in (getattr(self, "caseload_window", None), self.root):
+                try:
+                    if w is not None:
+                        w.withdraw()
+                except Exception:
+                    pass
+            win = ctk.CTkToplevel(self.root)
+            win.title("Closing CaseloadNotes")
+            win.resizable(False, False)
+            win.attributes("-topmost", True)
+            win.protocol("WM_DELETE_WINDOW", lambda: None)
+            ctk.CTkLabel(
+                win, text="Closing CaseloadNotes…",
+                font=ctk.CTkFont(size=15, weight="bold"),
+            ).pack(padx=24, pady=(18, 4))
+            ctk.CTkLabel(
+                win, text="Saving and encrypting your data. Please don't "
+                "force-quit — it closes by itself in a moment.",
+                wraplength=340, justify="center",
+                text_color=("gray35", "gray70"),
+            ).pack(padx=24, pady=(0, 8))
+            lbl = ctk.CTkLabel(win, text="", font=ctk.CTkFont(size=12))
+            lbl.pack(padx=24, pady=(0, 18))
+            win.update_idletasks()
+            x = (win.winfo_screenwidth() - win.winfo_reqwidth()) // 2
+            y = (win.winfo_screenheight() - win.winfo_reqheight()) // 3
+            win.geometry(f"+{x}+{y}")
+            win.update()
+        except Exception:
+            lbl = None
+
+        def say(text: str) -> None:
+            if lbl is None:
+                return
+            try:
+                if lbl.cget("text") != text:
+                    lbl.configure(text=text)
+                lbl.update()
+            except Exception:
+                pass
+        return say
+
+    def _pump_while(self, busy, timeout: float = 4.0, on_tick=None) -> None:
+        """Keep Tk drawing while ``busy()`` is true (up to ``timeout`` s) —
+        so the closing window stays responsive during a slow step."""
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                if not busy():
+                    return
+            except Exception:
+                return
+            if on_tick is not None:
+                try:
+                    on_tick()
+                except Exception:
+                    pass
+            try:
+                self.root.update()
+            except Exception:
+                pass
+            time.sleep(0.05)
+
+    def _lock_vault_on_exit(self, progress=None) -> None:
         """Re-encrypt the managed plaintext files and shred them. Called from
         _on_close after the worker is stopped (no in-flight writes). Best-effort
-        — never blocks or breaks shutdown."""
+        — never blocks or breaks shutdown. ``progress`` is passed to lock_all
+        (file name, size) for the closing window."""
         try:
             if (self._managed is not None and self._vault is not None
                     and self._vault.is_unlocked):
-                errs = self._managed.lock_all()
+                errs = self._managed.lock_all(progress=progress)
                 if errs:
                     print("Lock-on-exit issues: " + "; ".join(errs),
                           file=sys.stderr)
@@ -27693,6 +27781,14 @@ class App:
                 yes_label="Quit anyway", no_label="Keep working",
             ):
                 return  # user chose to wait — leave the app open
+        # Nothing new may start while closing: cancel pending Tk timers and
+        # ignore new ones (background jobs post their results via root.after;
+        # one writing history.db mid-encryption would be lost).
+        self._quiesce_tk()
+        # A small 'Closing…' window that names each step, so a slow close
+        # (encrypting a big history.db) doesn't look hung and get force-quit.
+        say = self._show_closing_window()
+        say("Saving your layout…")
         self._save_window_state()
         # Persist caseload column layout (widths the user drag-resized).
         try:
@@ -27723,19 +27819,34 @@ class App:
                 t.stop()   # daemon thread; no join needed — just unblock it
         except Exception:
             pass
+        say("Closing the automation browser…")
         self.worker.shutdown()
         # Wait briefly for the worker to close Playwright cleanly, so the
         # process doesn't exit mid-teardown (which makes the driver print an
-        # EPIPE). Bounded so closing never hangs.
+        # EPIPE). Bounded so closing never hangs. The wait keeps the closing
+        # window drawn (a frozen window invites a force-quit).
         try:
             t = getattr(self.worker, "thread", None)
             if t is not None:
-                t.join(timeout=4)
+                self._pump_while(t.is_alive, timeout=4)
         except Exception:
             pass
         # Worker is stopped — no more writes to the data files. Re-encrypt them
-        # and shred the plaintext (verify-before-shred, so nothing is lost).
-        self._lock_vault_on_exit()
+        # and shred the plaintext (verify-before-shred, so nothing is lost) —
+        # in a thread, naming each file in the closing window.
+        say("Encrypting your data…")
+        cur = {"msg": ""}
+
+        def _progress(name, size):
+            mb = size / 1_048_576
+            cur["msg"] = (f"Encrypting {name}"
+                          + (f" ({mb:.0f} MB)" if mb >= 1 else "") + "…")
+        lt = threading.Thread(target=lambda: self._lock_vault_on_exit(_progress),
+                              daemon=True, name="lock-on-exit")
+        lt.start()
+        self._pump_while(lt.is_alive, timeout=600,
+                         on_tick=lambda: cur["msg"] and say(cur["msg"]))
+        say("Done — closing.")
         # Cancel pending Tk `after` callbacks before destroying the root.
         # customtkinter schedules recurring jobs (DPI-scaling checks, spinner
         # ticks, button click animations); if any fire after destroy, Tcl spams

@@ -444,14 +444,21 @@ class ManagedFiles:
                 errors.append(f"{plain.name}: {e}")
         return errors
 
-    def lock_all(self) -> list[str]:
+    def lock_all(self, progress=None) -> list[str]:
         """Re-encrypt each existing plaintext → .enc, verify, then shred the
         plaintext. Returns error strings for any file that could NOT be safely
-        encrypted (its plaintext is deliberately left in place)."""
+        encrypted (its plaintext is deliberately left in place). ``progress``
+        (optional) is called with (file name, size in bytes) before each file
+        — e.g. for a 'closing…' window."""
         errors: list[str] = []
         for plain in self.files:
             if not plain.exists():
                 continue
+            if progress is not None:
+                try:
+                    progress(plain.name, plain.stat().st_size)
+                except Exception:
+                    pass
             enc = self.enc_path(plain)
             try:
                 original = plain.read_bytes()
