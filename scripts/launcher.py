@@ -5261,6 +5261,8 @@ class CaseloadPanel:
             label = st["description"]
             if st["status"] == "skipped":
                 label += "  (skipped)"
+            if st.get("chosen"):
+                label += "  (your choice)"
             if st["status"] == "blocked" and st.get("gated"):
                 glyph, dim = "·", True       # not now (its condition) — muted
             gl = ctk.CTkLabel(
@@ -5319,7 +5321,8 @@ class CaseloadPanel:
                 ol.grid(row=grow[0], column=0, sticky="ew", padx=(26, 6), pady=(0, 2))
                 _attach_tooltip(ol, "\n".join(
                     f"{st['description']} — when {st['gate_text'] or 'previous step done'}"
-                    for st in rest) + "\n(click to mark one done / skip it)")
+                    for st in rest) + "\n(click: use one for this student, "
+                    "or mark it done / skip it)")
                 ol.bind("<Button-1>", lambda e, r=rest: self._sp_branch_menu(r, e))
         computed_rows = grow[0]
         # Path fields (Form P score, live appointment, …): click to edit;
@@ -5481,10 +5484,46 @@ class CaseloadPanel:
                 label="↺  Reset to not-done",
                 command=lambda: self._set_step(
                     sid, course, step_id, sp.EVENT_RESET))
+        # Branch choice: steer this stage to this step for this student
+        # (default = the thresholds / gates), or go back to automatic.
+        stage = st.get("stage") or ""
+        if stage:
+            menu.add_separator()
+            if not st.get("chosen") and status not in ("done", "skipped"):
+                menu.add_command(
+                    label="⇄  Use this branch for this student",
+                    command=lambda: self._set_branch(sid, course, stage, step_id))
+            if st.get("chosen") or st.get("overridden"):
+                menu.add_command(
+                    label="↺  Back to automatic choice",
+                    command=lambda: self._set_branch(sid, course, stage, ""))
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             menu.grab_release()
+
+    def _set_branch(self, sid: str, course: str, stage: str, step_id: str) -> None:
+        """Record (or clear, step_id='') a per-student branch choice for a
+        success-path stage, then re-render."""
+        from src import success_path as sp
+        key = sp.branch_field(stage)
+        try:
+            if step_id:
+                sp.set_field(sid, course, key, step_id)
+            else:
+                sp.clear_field(sid, course, key)
+        except Exception:
+            pass
+        self.app._append_log(
+            f"Success Path: {stage!r} → "
+            + (f"{step_id!r} (your choice)" if step_id else "automatic")
+            + f" ({course}).")
+        row = getattr(self, "_qv_row", None)
+        if row:
+            try:
+                self._render_success_path(row)
+            except Exception:
+                pass
 
     def _set_step(self, sid: str, course: str, step_id: str, event: str) -> None:
         """Log a manual step event (completed / dismissed / reset) and refresh
@@ -22501,6 +22540,7 @@ class App:
                                skip_when=_copy.deepcopy(s.skip_when),
                                stage=getattr(s, "stage", "") or "")
                           for s in p.steps],
+                "params": dict(getattr(p, "params", {}) or {}),
             }
         caseload_courses = sorted({
             str(r.get("CourseCode", "") or r.get("Course Code", "")).strip()
@@ -22529,6 +22569,22 @@ class App:
         state = {"course": None}
         step_widgets: list = []   # (step_dict, desc_entry, action_combo, stage_combo)
         field_widgets: list = []  # (field_dict, name_entry, label_entry, type_combo)
+        param_widgets: list = []  # (key, entry, default)
+        folded: set = set()       # stage names folded in the step list
+        from src import prep_segments as _ps
+        _PARAM_LABELS = {
+            "cut": "Pass mark (pre-A and OA)",
+            "prea_flag_at": "First pre-A at/above → 'verify' (96+)",
+            "prea_strong_at": "First pre-A at/above → Strong",
+            "prea_near_at": "First pre-A at/above → Near miss",
+            "prea_focused_at": "First pre-A at/above → Focused (below = Foundations)",
+            "oa_near_within": "OA fail 'near' = within this many points of the cut",
+            "stall_gain": "Stall risk when the retake gain is below",
+            "formp_bar": "Form P clearing score (provisional)",
+            "live_appt_from_attempt": "Live appointment required from attempt #",
+            "prea_nudge_after_days": "Pre-A nudge this many days after the welcome",
+            "show_rate_from": "Quote the pass rate in emails at/above",
+        }
 
         def course_choices():
             return sorted(set(work.keys()) | set(caseload_courses))
@@ -22542,6 +22598,20 @@ class App:
                 fd["name"] = ne.get().strip()
                 fd["label"] = le.get().strip()
                 fd["type"] = tc.get().strip()
+            c = state["course"]
+            if c and param_widgets:
+                prm = work.setdefault(c, {"fields": [], "steps": []}).setdefault(
+                    "params", {})
+                for key, e, default in param_widgets:
+                    v = e.get().strip()
+                    if not v or v == str(default):
+                        prm.pop(key, None)     # back to the default
+                        continue
+                    try:
+                        f = float(v)
+                        prm[key] = int(f) if f.is_integer() else f
+                    except ValueError:
+                        pass                   # not a number: ignore
 
         def cur():
             c = state["course"]
@@ -22621,6 +22691,11 @@ class App:
                      stage=prev))
             redraw()
 
+        def toggle_fold(stage):
+            sync_from_widgets()
+            folded.symmetric_difference_update({stage})
+            redraw()
+
         def edit_cond(sd, key, label):
             new = self._edit_conditions_dialog(
                 dlg, f"{label} — {sd.get('description') or 'step'}",
@@ -22646,6 +22721,7 @@ class App:
                 w.destroy()
             step_widgets.clear()
             field_widgets.clear()
+            param_widgets.clear()
             if not state["course"]:
                 ctk.CTkLabel(
                     body, text="Pick a course above (or type one + Add / use).",
@@ -22677,13 +22753,18 @@ class App:
                         if (x.get("stage") or "") != stg:
                             break
                         nb += 1
-                    ctk.CTkLabel(
-                        body, text=f"▾ {stg}" + (f"   ({nb} steps)" if nb > 1 else ""),
+                    # Click the header to fold / unfold the stage's steps.
+                    hl = ctk.CTkLabel(
+                        body, text=("▸ " if stg in folded else "▾ ") + stg
+                        + (f"   ({nb} steps)" if nb > 1 else ""),
                         anchor="w", font=ctk.CTkFont(size=12, weight="bold"),
-                        text_color=("#3b4ab3", "#9aa5ff"),
-                    ).grid(row=r, column=0, sticky="w", padx=6, pady=(8, 0))
+                        text_color=("#3b4ab3", "#9aa5ff"), cursor="hand2")
+                    hl.grid(row=r, column=0, sticky="w", padx=6, pady=(8, 0))
+                    hl.bind("<Button-1>", lambda e, g=stg: toggle_fold(g))
                     r += 1
                 prev_stage = stg
+                if stg and stg in folded:
+                    continue
                 fr = ctk.CTkFrame(body)
                 fr.grid(row=r, column=0, sticky="ew", padx=4, pady=3)
                 fr.grid_columnconfigure(1, weight=1)
@@ -22759,6 +22840,33 @@ class App:
                 field_widgets.append((fd, name_e, label_e, type_c))
             ctk.CTkButton(body, text="+ Add field", width=120, command=add_field,
                           **SECONDARY_BTN_KWARGS).grid(row=r, column=0, sticky="w", padx=6, pady=(2, 10))
+            r += 1
+            # Thresholds for courses with prep-segment rules (C949): where
+            # Strong / Near miss / … and the OA near/far split are set.
+            defaults = _ps.COURSE_RULES.get(str(state["course"]).upper())
+            if defaults:
+                prm = cur().setdefault("params", {})
+                ctk.CTkLabel(
+                    body, text="Thresholds  (set the Prep Segment that picks each "
+                    "branch; blank = default)",
+                    font=ctk.CTkFont(size=13, weight="bold"),
+                ).grid(row=r, column=0, sticky="w", padx=6, pady=(6, 2))
+                r += 1
+                for key, label in _PARAM_LABELS.items():
+                    if key not in defaults:
+                        continue
+                    fr = ctk.CTkFrame(body, fg_color="transparent")
+                    fr.grid(row=r, column=0, sticky="ew", padx=4, pady=1)
+                    r += 1
+                    ctk.CTkLabel(fr, text=label, anchor="w", width=380).pack(
+                        side="left", padx=(6, 6))
+                    e = ctk.CTkEntry(fr, width=70)
+                    e.insert(0, str(prm.get(key, defaults[key])))
+                    e.pack(side="left")
+                    ctk.CTkLabel(fr, text=f"default {defaults[key]}",
+                                 text_color=("gray45", "gray60"),
+                                 font=ctk.CTkFont(size=11)).pack(side="left", padx=8)
+                    param_widgets.append((key, e, defaults[key]))
 
         def slug_id(text, existing):
             base = _re.sub(r"[^a-z0-9]+", "_", (text or "").strip().lower()).strip("_") or "step"
@@ -22795,13 +22903,19 @@ class App:
                         name=nm, label=(fd.get("label") or nm).strip(),
                         type=(fd.get("type") or "text").strip() or "text"))
                 if steps or fields:
-                    # The editor doesn't show params (thresholds) — keep them.
-                    _old = (self.success_paths or {}).get(course)
                     new_paths[course] = SuccessPath(
                         course=course, steps=steps, fields=fields,
-                        params=dict(getattr(_old, "params", {}) or {}))
+                        params=dict(bd.get("params") or {}))
             self.success_paths = new_paths
             self._save_yaml()
+            # Reload so new thresholds take effect (prep-segment rules +
+            # {param} gate values), then recompute Prep Segment & co.
+            try:
+                self.success_paths = load_success_paths()
+                self._apply_derived_columns_to_rows()
+                self._refresh_caseload_panel()
+            except Exception:
+                pass
             self._append_log(
                 f"Saved success paths for {len(new_paths)} course(s).")
             close_dlg()

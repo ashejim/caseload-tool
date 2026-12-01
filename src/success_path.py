@@ -379,6 +379,15 @@ def all_step_done_dates(*, db_path=SUCCESS_PATH_DB) -> dict:
         conn.close()
 
 
+BRANCH_PREFIX = "branch:"
+
+
+def branch_field(stage: str) -> str:
+    """The path-field key holding a per-student branch choice for a stage
+    (value = the chosen step id)."""
+    return BRANCH_PREFIX + (stage or "").strip()
+
+
 def compute_steps(steps, row, events, fields=None, *, today=None,
                   dates=None) -> list:
     """Compute each step's live DISPLAY status for one student on a course.
@@ -393,6 +402,11 @@ def compute_steps(steps, row, events, fields=None, *, today=None,
       ``dates``  ``{step_id: 'YYYY-MM-DD'}`` completion dates, exposed as the
                  column ``'<step id> done'`` (e.g. ``welcome done`` is on or
                  before ``today-21d``).
+
+    A per-student BRANCH CHOICE overrides a stage's gates: the field
+    ``branch:<stage>`` = a step id makes that step the stage's Due branch and
+    holds the stage's other (not done) steps back — the CI decided on another
+    direction after talking with the student. Skip rules still apply.
 
     Status precedence per step: a logged ``completed`` -> Done and a logged
     ``dismissed`` -> Skipped always win (an explicit user/action decision).
@@ -434,15 +448,22 @@ def compute_steps(steps, row, events, fields=None, *, today=None,
     out: list = []
     prev_satisfied = True   # the first step's linear gate is satisfied
     next_assigned = False
+    known = {s.id for s in steps}
+    chosen = {k[len(BRANCH_PREFIX):]: str(v) for k, v in (fields or {}).items()
+              if str(k).startswith(BRANCH_PREFIX) and str(v) in known}
     for step in steps:
         ev = events.get(step.id)
         auto = False
+        stg = getattr(step, "stage", "") or ""
+        pick = chosen.get(stg) if stg else None
         if ev == EVENT_COMPLETED:
             status = STATUS_DONE
         elif ev == EVENT_DISMISSED:
             status = STATUS_SKIPPED
         elif step.skip_when and _all(step.skip_when):
             status, auto = STATUS_SKIPPED, True
+        elif pick:
+            status = STATUS_DUE if step.id == pick else STATUS_BLOCKED
         else:
             gate_ok = _all(step.gate) if step.gate else prev_satisfied
             status = STATUS_DUE if gate_ok else STATUS_BLOCKED
@@ -453,8 +474,12 @@ def compute_steps(steps, row, events, fields=None, *, today=None,
             "id": step.id,
             "description": step.description or step.id,
             "action": step.action,
-            "stage": getattr(step, "stage", "") or "",
+            "stage": stg,
             "status": status,
+            # A CI branch choice for this stage: this step is the choice /
+            # was set aside by it.
+            "chosen": bool(pick) and step.id == pick,
+            "overridden": bool(pick) and step.id != pick,
             "auto_skipped": auto,
             "is_next": is_next,
             # Why a Blocked step is blocked: its own condition doesn't match

@@ -135,6 +135,29 @@ def test_stages_load_save_and_group():
         ("Pre-A result", ["a", "b"]), ("", ["c"])]
 
 
+def test_branch_choice_overrides_the_gates():
+    from src.scenarios import PathStep
+    G = lambda v: [{"column": "Prep Segment", "op": "is", "value": v}]
+    steps = [PathStep(id="near", stage="Pre-A result", gate=G("Near miss")),
+             PathStep(id="found", stage="Pre-A result", gate=G("Foundations")),
+             PathStep(id="f1", stage="OA fail #1", gate=G("OA fail #1 near"),
+                      skip_when=[{"column": "OA Stage", "op": "at least", "value": "1"}]),
+             PathStep(id="after", gate=G("x"))]
+    row = {"PrepSegment": "Foundations"}
+    st = lambda fields, r=row: {x["id"]: (x["status"], x["chosen"], x["overridden"])
+                                for x in sp.compute_steps(steps, r, {}, fields)}
+    auto = st({})
+    assert auto["found"] == ("due", False, False) and auto["near"][0] == "blocked"
+    pick = st({sp.branch_field("Pre-A result"): "near"})
+    assert pick["near"] == ("due", True, False)
+    assert pick["found"] == ("blocked", False, True)
+    assert pick["f1"][0] == "blocked" and pick["after"][0] == "blocked"   # untouched
+    # A stale / unknown choice is ignored; skip rules still win over a choice.
+    assert st({sp.branch_field("Pre-A result"): "gone"}) == auto
+    past = st({sp.branch_field("OA fail #1"): "f1"}, {"PrepSegment": "x", "OAStage": 2})
+    assert past["f1"][0] == "skipped"
+
+
 def test_shared_action_marks_only_the_due_step():
     from scripts import launcher
     from src.scenarios import PathStep, SuccessPath
