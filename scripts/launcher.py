@@ -19215,6 +19215,23 @@ class App:
             if not rows:
                 self._append_log("Batch aborted: couldn't load caseload rows.")
                 return
+        # The action's own batch filters (e.g. 'Course Code is C949' + 'welcome
+        # step is none of done') narrow the caseload BEFORE branch routing —
+        # otherwise a re-run re-targets students it already reached, and a
+        # catch-all branch would match every course.
+        bfilters = list(getattr(getattr(scenario, "batch", None), "filters",
+                                None) or [])
+        if bfilters:
+            from dataclasses import replace as _replace
+            keep, _skipped, broken = self._apply_fire_filters(
+                _replace(scenario, fire_filters=bfilters), rows,
+                f"Branched batch {scenario.name!r}")
+            if broken:
+                return
+            self._append_log(
+                f"  ↳ the action's batch filters keep {len(keep)} of "
+                f"{len(rows)} caseload students.")
+            rows = keep
         groups = self._resolve_branch_groups(scenario, rows)
         if groups is None:
             return  # cancelled at an overlap / unmatched safeguard
