@@ -189,6 +189,60 @@ def test_merge_retire_moves_actions_to_a_group():
     assert any("retired to 'C949 (retired)': 2" in x for x in log)
 
 
+def test_branch_completes_stages_round_trip():
+    from scripts import launcher
+    bcs = scenarios._branches_from_list([{"title": "OA", "completes_stages":
+                                          ["OA fail #1", " OA fail #2 ", ""]}])
+    assert bcs[0].completes_stages == ["OA fail #1", "OA fail #2"]
+    d = scenarios._branch_to_dict(bcs[0])
+    assert d["completes_stages"] == ["OA fail #1", "OA fail #2"]
+    assert launcher.ScenarioEditor._clean_branch(d)["completes_stages"] == \
+        ["OA fail #1", "OA fail #2"]
+    assert "completes_stages" not in launcher.ScenarioEditor._clean_branch(
+        {"title": "x", "completes_stages": []})
+
+
+def test_branch_fire_completes_its_stages_due_step():
+    from scripts import launcher
+    from src.scenarios import BranchConfig, PathStep, SuccessPath
+    real = {k: getattr(sp, k) for k in ("step_status", "step_status_detail",
+                                         "get_fields", "log_step")}
+    logged = []
+    try:
+        sp.step_status = lambda s, c: {}
+        sp.step_status_detail = lambda s, c: {}
+        sp.get_fields = lambda s, c: {}
+        sp.log_step = lambda s, c, step, ev, source="": logged.append(step) or True
+        app = object.__new__(launcher.App)
+        app._append_log = lambda *a, **k: None
+        app._refresh_success_path_if_shown = lambda sid: None
+        G = lambda v: [{"column": "Prep Segment", "op": "is", "value": v}]
+        steps = [PathStep(id="welcome", action="W", stage="Welcome"),
+                 PathStep(id="f1n", stage="OA fail #1", gate=G("OA fail #1 near")),
+                 PathStep(id="f1f", stage="OA fail #1", gate=G("OA fail #1 far")),
+                 PathStep(id="live", stage="Before the next attempt",
+                          gate=G("OA fail #1 far"))]
+        app.success_paths = {"C949": SuccessPath(course="C949", steps=steps)}
+        oa = BranchConfig(title="OA attempted", conditions=G("OA fail #1 far"),
+                          completes_stages=["OA fail #1"])
+        new = BranchConfig(title="New", conditions=G("New (no pre-A)"))
+        app.scenarios = {"W": types.SimpleNamespace(name="W", branches=[new, oa])}
+        row = {"StudentID": "1", "CourseCode": "C949", "PrepSegment": "OA fail #1 far",
+               "sp:C949:f1f": "due", "sp:C949:live": "due"}
+        app._caseload_rows = [row]
+        launcher.App._log_branch_stages_done(app, "W", "1", "C949")
+        assert logged == ["f1f"], logged          # not 'live' (other stage)
+        assert row["sp:C949:f1f"] == "done" and row["sp:C949:live"] == "due"
+        # A branch without completes_stages marks nothing extra.
+        logged.clear()
+        row["PrepSegment"] = "New (no pre-A)"
+        launcher.App._log_branch_stages_done(app, "W", "1", "C949")
+        assert logged == []
+    finally:
+        for k, v in real.items():
+            setattr(sp, k, v)
+
+
 def test_shared_action_marks_only_the_due_step():
     from scripts import launcher
     from src.scenarios import PathStep, SuccessPath

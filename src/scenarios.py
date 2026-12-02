@@ -158,6 +158,11 @@ class BranchConfig:
     # Optional tab color (hex string) shown in the editor's branch strip. Purely
     # cosmetic — no effect on fire routing. Empty = default blue/gray scheme.
     color: str = ""
+    # Success-path STAGES this branch's outreach also covers: when it fires,
+    # the student's Due step(s) in these stages are marked done too (e.g. a
+    # 'welcome — OA attempted' branch also completes the 'OA fail #N' step,
+    # so the path doesn't recommend a second, overlapping email).
+    completes_stages: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -296,6 +301,8 @@ def _branches_from_list(items) -> list["BranchConfig"]:
             text=_text_from_dict(d.get("text")),
             notes=[_note_from_dict(n) for n in (d.get("notes") or [])],
             color=str(d.get("color", "") or "").strip(),
+            completes_stages=[str(x).strip() for x in
+                              (d.get("completes_stages") or []) if str(x).strip()],
         ))
     return out
 
@@ -354,6 +361,7 @@ def _branch_to_dict(bc: "BranchConfig") -> dict:
         "text": _text_to_dict(bc.text),
         "notes": [_note_to_dict(n) for n in (bc.notes or [])],
         "color": getattr(bc, "color", "") or "",
+        "completes_stages": list(getattr(bc, "completes_stages", []) or []),
     }
 
 

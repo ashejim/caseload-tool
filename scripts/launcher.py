@@ -2763,6 +2763,13 @@ class ScenarioEditor:
         b["email"] = self._read_email_dict()
         b["text"] = self._read_text_dict()
         b["notes"] = self._read_notes()
+        e = getattr(self, "_branch_completes_entry", None)
+        if e is not None:
+            try:
+                b["completes_stages"] = [x.strip() for x in e.get().split(",")
+                                         if x.strip()]
+            except Exception:
+                pass
 
     def _load_branch(self, idx: int) -> None:
         """Make branch `idx` the active one and load it into the widgets."""
@@ -3085,6 +3092,22 @@ class ScenarioEditor:
             fg_color=("gray80", "gray30"), hover_color=("#e74c3c", "#c0392b"),
             text_color=("gray10", "gray90"), command=self._delete_active_branch,
         ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        # Success-path stages this branch's outreach also covers (their Due
+        # step is marked done when it fires) — comma-separated stage names.
+        cf = ctk.CTkFrame(self._branch_area, fg_color="transparent")
+        cf.grid(row=3, column=0, sticky="w", pady=(4, 0))
+        ctk.CTkLabel(cf, text="Also completes success-path stages:",
+                     font=ctk.CTkFont(size=11)).pack(side="left")
+        ent = ctk.CTkEntry(cf, width=280, placeholder_text="e.g. OA fail #1, OA fail #2")
+        cur = (self.branches[self._active_branch].get("completes_stages")
+               if self._active_branch is not None else None) or []
+        if cur:
+            ent.insert(0, ", ".join(cur))
+        ent.pack(side="left", padx=(6, 0))
+        _attach_tooltip(ent, "When this branch fires, the student's Due step in "
+                        "each of these stages is marked done too — so the path "
+                        "doesn't recommend a second email that overlaps this one.")
+        self._branch_completes_entry = ent
 
     def apply_branching_visibility(self, enabled: bool) -> None:
         """Called when the enable_branching setting changes — toggles the lone
@@ -3227,6 +3250,8 @@ class ScenarioEditor:
             out["notes"] = b["notes"]
         if (b.get("color") or "").strip():
             out["color"] = b["color"].strip()
+        if b.get("completes_stages"):
+            out["completes_stages"] = list(b["completes_stages"])
         return out
 
     def serialize(self) -> dict:
@@ -29579,6 +29604,8 @@ class App:
         if entry.submitted:
             self._log_path_step_done(
                 entry.scenario, entry.student_id, entry.course_code)
+            self._log_branch_stages_done(
+                entry.scenario, entry.student_id, entry.course_code)
 
     def _fire_contextual(self, fit: dict, rows: list, near=None) -> None:
         """Fire an action picked from the contextual menu. For a batch action
@@ -29704,6 +29731,49 @@ class App:
                     "  ↳ Success Path: marked "
                     + ", ".join(f"'{c}'" for c in changed)
                     + f" done ({course}).")
+                self._refresh_success_path_if_shown(sid)
+        except Exception:
+            pass
+
+    def _log_branch_stages_done(self, scenario_name: str, student_id: str,
+                                course_code: str) -> None:
+        """A BRANCHED action that fired: if the branch the student matched
+        lists completes_stages, mark their Due step(s) in those stages done
+        (the branch's outreach covered them). Re-runs the same branch match on
+        the student's caseload row. Best-effort; never raises."""
+        try:
+            sid = (student_id or "").strip()
+            course = self._norm_course_code((course_code or "").strip())
+            scen = (self.scenarios or {}).get(scenario_name) or next(
+                (s for s in (self.scenarios or {}).values()
+                 if getattr(s, "name", "") == scenario_name), None)
+            path = (getattr(self, "success_paths", {}) or {}).get(course)
+            if not (sid and course and scen and path
+                    and getattr(scen, "branches", None)):
+                return
+            row = next((r for r in (self._caseload_rows or [])
+                        if (r.get("StudentID") or "").strip() == sid
+                        and self._norm_course_code(r.get("CourseCode") or "")
+                        == course), None)
+            branch, _i = self._match_branch(scen, row)
+            stages = set(getattr(branch, "completes_stages", None) or [])
+            if not stages:
+                return
+            due = self._due_step_ids(sid, course, path)
+            done = []
+            for st in path.steps:
+                if (getattr(st, "stage", "") or "") in stages and st.id in due:
+                    if success_path_store.log_step(
+                            sid, course, st.id, success_path_store.EVENT_COMPLETED,
+                            source=f"action:{scenario_name} ({branch.title})"):
+                        done.append(st.description or st.id)
+                        col = self._sp_col(self._norm_course(course), st.id)
+                        if row is not None and col in row:
+                            row[col] = "done"
+            if done:
+                self._append_log(
+                    f"  ↳ Success Path: '{branch.title}' also covered "
+                    + ", ".join(f"'{d}'" for d in done) + f" ({course}).")
                 self._refresh_success_path_if_shown(sid)
         except Exception:
             pass
