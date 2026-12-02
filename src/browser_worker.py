@@ -59,6 +59,10 @@ class BrowserWorker:
         on_multiple_matches: Callable[[str, list[str]], None],
     ):
         self.q: queue.Queue = queue.Queue()
+        # Set to make a long browser job (roster scan, …) stop at its next
+        # safe point — by Restart browser and STOP. Cleared per command.
+        self._interrupt = threading.Event()
+        self._restart_cb = None   # a Restart request waiting to jump the queue
         self.on_status = on_status
         self.on_note_filed = on_note_filed
         self.on_multiple_matches = on_multiple_matches
@@ -645,8 +649,18 @@ class BrowserWorker:
     def submit_restart_browser(self, on_done: Callable[[dict], None]) -> None:
         """Tear down and reopen the browser context (hang recovery). Handled in
         _session, not _dispatch_command. on_done({ok}) fires once the fresh
-        browser is ready."""
-        self.q.put(("RESTART_BROWSER", on_done))
+        browser is ready. JUMPS THE QUEUE: the running job is asked to stop
+        at its next safe point and the restart runs before anything queued."""
+        self._restart_cb = on_done
+        self._interrupt.set()
+        self.q.put(("RESTART_BROWSER", on_done))   # wakes an idle worker
+
+    def request_interrupt(self) -> None:
+        """Ask the running browser job to stop at its next safe point (STOP)."""
+        self._interrupt.set()
+
+    def interrupted(self) -> bool:
+        return self._interrupt.is_set()
 
     def submit_set_followup_date(
         self, query: str, date_str: str, on_done: Callable[[dict], None],
@@ -838,6 +852,16 @@ class BrowserWorker:
                         f"Command {replay[0]!r} failed after the browser "
                         f"reopened: {e}")
             while True:
+                # A Restart request jumps ahead of everything queued.
+                if self._restart_cb is not None:
+                    cb, self._restart_cb = self._restart_cb, None
+                    self._restart_done_for = cb
+                    self.ready_event.clear()
+                    self._browser_hwnd = None
+                    self._browser_pid = None
+                    self._pending_restart_cb = cb
+                    self.on_status("Restarting browser…")
+                    return True  # _run reopens the context
                 try:
                     cmd = self.q.get(timeout=1.0 if (
                         self._overlay_on or self._l360_disc is not None)
@@ -855,8 +879,13 @@ class BrowserWorker:
                     continue
                 if cmd is self.SHUTDOWN:
                     return False
+                if isinstance(cmd, tuple) and cmd and cmd[0] == "RESTART_BROWSER" \
+                        and getattr(self, "_restart_done_for", None) is cmd[1]:
+                    continue    # already handled when it jumped the queue
                 if isinstance(cmd, tuple) and cmd and cmd[0] == "RESTART_BROWSER":
                     _, on_done = cmd
+                    self._restart_cb = None        # handled here, not again
+                    self._restart_done_for = on_done
                     self.ready_event.clear()
                     # Drop cached window handles — the new browser is a new
                     # process/window (they self-heal via IsWindow anyway).
@@ -888,6 +917,8 @@ class BrowserWorker:
                     continue
                 self._current_cmd = (cmd[0] if isinstance(cmd, tuple) and cmd
                                      else str(cmd), time.time())
+                if self._restart_cb is None:
+                    self._interrupt.clear()   # a stale STOP doesn't carry over
                 try:
                     self._dispatch_command(ctx, cmd)
                 except Exception as e:
@@ -6696,6 +6727,8 @@ class BrowserWorker:
         captured, misses = [], []
         cm_id_orig = params.get("cmId")
         for course in courses:
+            if self._interrupt.is_set():
+                break               # Restart / STOP: stop between courses
             code = str(course).strip()
             if not code:
                 continue
@@ -6808,6 +6841,8 @@ class BrowserWorker:
             target.wait_for_timeout(900)
 
             for idx, course in enumerate(courses):
+                if self._interrupt.is_set():
+                    break           # Restart / STOP: stop between courses
                 code = str(course).strip()
                 if not code:
                     continue
@@ -6866,6 +6901,8 @@ class BrowserWorker:
                 # chunk fires a grid page the passive capture accumulates.
                 last, stable = -1, 0
                 for _ in range(300):
+                    if self._interrupt.is_set():
+                        break       # Restart / STOP: stop scrolling now
                     rows = table.locator("tr")
                     try:
                         count = rows.count()
@@ -6888,6 +6925,11 @@ class BrowserWorker:
                         target.wait_for_timeout(400)
                     except Exception:
                         pass
+                if self._interrupt.is_set():
+                    misses.append(f"{code}: interrupted (restart / STOP)")
+                    self.on_status(f"  [roster] {code}: interrupted — stopping "
+                                   "the roster scan")
+                    break
                 self.on_status(f"  [roster] {code}: {max(last - 1, 0)} rows "
                                "loaded")
                 captured_courses.append(code)
@@ -8029,6 +8071,8 @@ class BrowserWorker:
         dest_dir = CASELOAD_CSV_PATH.parent
         exported, missing, errors = [], [], []
         for course in courses:
+            if self._interrupt.is_set():
+                break               # Restart / STOP: stop between courses
             try:
                 dest = dest_dir / f"mongoose_{course}.csv"
                 tm.export_segment_csv(

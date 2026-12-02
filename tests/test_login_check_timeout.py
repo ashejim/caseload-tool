@@ -32,6 +32,40 @@ def test_worker_activity_words():
     assert "SALESFORCE_LOGIN_CHECK" in BrowserWorker._SIGNIN_SAFE_CMDS
 
 
+def test_restart_jumps_the_queue_and_interrupts():
+    import queue
+    import threading
+    from src.browser_worker import BrowserWorker
+    w = object.__new__(BrowserWorker)
+    w.q = queue.Queue()
+    w._interrupt = threading.Event()
+    w._restart_cb = None
+    w.q.put(("COURSE_ASSESS", "C949", [], None))        # already queued
+    cb = lambda res: None
+    w.submit_restart_browser(cb)
+    assert w.interrupted() and w._restart_cb is cb       # running job stops
+    assert w.q.qsize() == 2                              # wake-up tuple queued
+    w._interrupt.clear()
+    w.request_interrupt()
+    assert w.interrupted()
+
+
+def test_stop_also_interrupts_the_browser_job():
+    import threading
+    from scripts import launcher
+    app = object.__new__(launcher.App)
+    app._is_busy = True
+    app._stop_event = threading.Event()
+    hits = []
+    app.worker = types.SimpleNamespace(request_interrupt=lambda: hits.append(1))
+    app._append_log = lambda *a, **k: None
+    try:
+        launcher.App._request_stop(app)
+    except Exception:
+        pass                       # later UI bits need widgets; not under test
+    assert app._stop_event.is_set() and hits == [1]
+
+
 def test_mongoose_check_times_out_with_reason():
     import customtkinter as ctk
     from scripts import launcher

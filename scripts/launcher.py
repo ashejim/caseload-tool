@@ -26232,6 +26232,12 @@ class App:
             self._append_log("Already stopping — finishing the current step…")
             return
         self._stop_event.set()
+        # Also ask a long browser job (e.g. a roster scan) the action is
+        # queued behind to stop at its next safe point.
+        try:
+            self.worker.request_interrupt()
+        except Exception:
+            pass
         self._append_log(
             "⛔ STOP requested — aborting now. A page step already in progress "
             "finishes first; a text won't be sent if STOP beats the final "
