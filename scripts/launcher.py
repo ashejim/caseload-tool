@@ -20415,6 +20415,37 @@ class App:
             ea = by_sid.get(sid)
             r["EssentialAction"] = (ea.get("reason", "") if ea else "")
 
+    def _note_log_my_contacts(self) -> dict:
+        """Latest note_log.csv fire per student (id w/o zeros) of an action
+        that sends an email or text (incl. a branched action's branches) →
+        {sid: (timestamp, 'email'|'text')}. Covers contacts made today, before
+        the notes reach the local history."""
+        out: dict = {}
+        scen = getattr(self, "scenarios", {}) or {}
+        by_name = {getattr(s, "name", k): s for k, s in scen.items()}
+
+        def channel(name: str) -> str:
+            s = by_name.get(name) or scen.get(name)
+            if s is None:
+                return ""
+            parts = [s] + list(getattr(s, "branches", None) or [])
+            if any(getattr(p, "email", None) for p in parts):
+                return "email"
+            if any(getattr(p, "text", None) for p in parts):
+                return "text"
+            return ""
+        try:
+            with Path(NOTE_LOG_CSV).open(encoding="utf-8", newline="") as f:
+                for r in csv.DictReader(f):
+                    sid = (r.get("student_id") or "").strip().lstrip("0")
+                    ts = (r.get("timestamp") or "").strip()
+                    ch = channel((r.get("scenario") or "").strip())
+                    if sid and ts and ch and (sid not in out or ts > out[sid][0]):
+                        out[sid] = (ts, ch)
+        except Exception:
+            pass
+        return out
+
     def _note_log_latest_maps(self):
         """Latest note_log.csv entry per student and per (student, course),
         read once. Returns ``(by_sid, by_key, pm_by_sid)`` where by_sid/by_key
@@ -20549,6 +20580,14 @@ class App:
             except Exception:
                 topic_map[_c] = {}
 
+        # YOUR latest outreach per student: your email/text/call notes in the
+        # local history + this app's own email/text action fires.
+        try:
+            my_notes = history.my_last_contacts()
+        except Exception:
+            my_notes = {"by_sid": {}, "by_cid": {}}
+        my_fires = self._note_log_my_contacts()
+        cid_map = getattr(self, "_contact_ids", {}) or {}
         # Success-path field values (Form P score, live appointment, …) for
         # the approval suggestion.
         try:
@@ -20566,6 +20605,15 @@ class App:
                          or r.get("Course Code", "")).strip()
             r["DaysSinceLastContact"] = _num(
                 days_since(str(r.get("MyCourseContact", "") or "")))
+            _cands = [x for x in (
+                my_notes["by_sid"].get(sid.lstrip("0")),
+                my_notes["by_cid"].get(cid_map.get(sid, "") or "-"),
+                my_fires.get(sid.lstrip("0"))) if x]
+            _mine = max(_cands, key=lambda x: x[0]) if _cands else None
+            r["MyLastContact"] = _mine[0][:10] if _mine else ""
+            r["DaysSinceMyContact"] = _num(days_since(_mine[0][:10])) \
+                if _mine else ""
+            r["MyLastContactType"] = _mine[1] if _mine else ""
             r["DaysSinceCourseStart"] = _num(
                 days_since(str(r.get("CourseStartDate", "") or "")))
             r["DaysUntilTermEnd"] = _num(

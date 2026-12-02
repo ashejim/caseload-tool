@@ -133,6 +133,12 @@ DISPLAY_TO_CSV: dict[str, str] = {
     # the student wins (Success Path ▸ 'Use this branch'). Branched C949
     # actions route on this.
     "Path Segment": "PathSegment",
+    # YOUR latest outreach to the student (email / text / call you sent —
+    # from your notes in the local history + this app's own email/text
+    # actions); not admin notes, not other staff, not student messages.
+    "Last Contacted by Me": "MyLastContact",
+    "Days Since My Contact": "DaysSinceMyContact",
+    "My Last Contact Type": "MyLastContactType",
     # While an OA approval request is open: the suggested answer from the
     # prep segment (Approve / Check first / Hold / Escalate) + why.
     "Approval Suggestion": "ApprovalSuggestion",

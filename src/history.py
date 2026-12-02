@@ -4286,6 +4286,40 @@ def _learn_my_l360_name(conn) -> str:
     return name
 
 
+def my_last_contacts(*, db_path=HISTORY_DB) -> dict:
+    """The instructor's OWN latest outreach per student, from history.notes:
+    notes they authored (SF user id or learned Learner360 name) on an email /
+    text / call channel that aren't inbound — admin notes and student
+    messages don't count. → {"by_sid": {student id w/o zeros: (iso, channel)},
+    "by_cid": {contact id: (iso, channel)}}. Read-only."""
+    out = {"by_sid": {}, "by_cid": {}}
+    conn = _connect(db_path)
+    try:
+        sf15 = _my_sf_user_id15(conn)
+        name = _learn_my_l360_name(conn)
+        if not (sf15 or name):
+            return out
+        rows = conn.execute(
+            "SELECT student_id, contact_id, channel, MAX(created_at) AS at "
+            "FROM notes WHERE channel IN ('email', 'text', 'call') AND "
+            "COALESCE(direction, '') != 'inbound' AND ("
+            "  (? != '' AND substr(ltrim(COALESCE(author, ''), '/'), 1, 15) = ?)"
+            "  OR (? != '' AND lower(COALESCE(author, '')) = lower(?))) "
+            "GROUP BY student_id, contact_id",
+            (sf15, sf15, name, name)).fetchall()
+    finally:
+        conn.close()
+    for r in rows:
+        at = r["at"] or ""
+        if not at:
+            continue
+        for key, val in (("by_sid", str(r["student_id"] or "").lstrip("0")),
+                         ("by_cid", str(r["contact_id"] or ""))):
+            if val and (val not in out[key] or at > out[key][val][0]):
+                out[key][val] = (at, r["channel"] or "")
+    return out
+
+
 def my_note_author_keys(*, db_path=HISTORY_DB) -> dict:
     """{sf_id15, l360_name} identifying notes the instructor wrote — SF-scraped
     notes carry the SF User id, Learner360-imported ones the author name."""
