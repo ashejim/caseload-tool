@@ -74,6 +74,24 @@ def merge(doc: dict, starter: dict) -> list:
         for n in names:
             if n not in (hit.get("scenarios") or []):
                 hit.setdefault("scenarios", []).append(n)
+    # retire_scenarios: actions moved out of their groups into retire_group
+    # (kept, not deleted — e.g. after combining them into branched actions).
+    retire = [n for n in (starter.get("retire_scenarios") or []) if n in scen]
+    if retire:
+        groups = doc.setdefault("groups", []) or []
+        doc["groups"] = groups
+        for grp in groups:
+            grp["scenarios"] = [n for n in (grp.get("scenarios") or [])
+                                if n not in retire]
+        rname = starter.get("retire_group") or "Retired"
+        rg = next((x for x in groups if x.get("name") == rname), None)
+        if rg is None:
+            rg = {"name": rname, "color": "#9ca3af", "scenarios": []}
+            groups.append(rg)
+        for n in retire:
+            if n not in rg["scenarios"]:
+                rg["scenarios"].append(n)
+        log.append(f"  actions retired to {rname!r}: {len(retire)}")
     sp = starter.get("success_path") or {}
     course = str(sp.get("course") or "").upper()
     if course:

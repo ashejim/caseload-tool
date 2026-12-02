@@ -158,6 +158,37 @@ def test_branch_choice_overrides_the_gates():
     assert past["f1"][0] == "skipped"
 
 
+def test_path_segment_follows_branch_choice():
+    from src.scenarios import PathStep
+    G = lambda v: [{"column": "Prep Segment", "op": "is", "value": v}]
+    steps = [PathStep(id="near", stage="Pre-A result", gate=G("Near miss")),
+             PathStep(id="found", stage="Pre-A result", gate=G("Foundations")),
+             PathStep(id="f1n", stage="OA fail #1", gate=G("OA fail #1 near")),
+             PathStep(id="f1f", stage="OA fail #1", gate=G("OA fail #1 far"))]
+    pick = {sp.branch_field("Pre-A result"): "near"}
+    assert sp.path_segment(steps, "Foundations", {}) == "Foundations"
+    assert sp.path_segment(steps, "Foundations", pick) == "Near miss"
+    # The choice only applies while the student is in that stage.
+    assert sp.path_segment(steps, "OA fail #1 far", pick) == "OA fail #1 far"
+    both = dict(pick, **{sp.branch_field("OA fail #1"): "f1n"})
+    assert sp.path_segment(steps, "OA fail #1 far", both) == "OA fail #1 near"
+    assert sp.path_segment(steps, "Foundations",
+                           {sp.branch_field("Pre-A result"): "gone"}) == "Foundations"
+
+
+def test_merge_retire_moves_actions_to_a_group():
+    import merge_starter as m
+    doc = {"scenarios": {"old1": {}, "old2": {}, "keep": {}},
+           "groups": [{"name": "C949", "scenarios": ["old1", "old2", "keep"]}]}
+    log = m.merge(doc, {"scenarios": {"new": {}}, "group": {"name": "C949"},
+                        "retire_scenarios": ["old1", "old2", "missing"],
+                        "retire_group": "C949 (retired)"})
+    g = {x["name"]: x["scenarios"] for x in doc["groups"]}
+    assert g["C949"] == ["keep", "new"] and g["C949 (retired)"] == ["old1", "old2"]
+    assert set(doc["scenarios"]) == {"old1", "old2", "keep", "new"}   # not deleted
+    assert any("retired to 'C949 (retired)': 2" in x for x in log)
+
+
 def test_shared_action_marks_only_the_due_step():
     from scripts import launcher
     from src.scenarios import PathStep, SuccessPath

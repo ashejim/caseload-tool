@@ -388,6 +388,32 @@ def branch_field(stage: str) -> str:
     return BRANCH_PREFIX + (stage or "").strip()
 
 
+def path_segment(steps, segment: str, fields=None) -> str:
+    """The student's segment as the PATH sees it: ``segment`` (Prep Segment,
+    from the thresholds) unless the CI chose another branch for the stage that
+    segment belongs to — then the chosen step's own 'Prep Segment is X' value.
+    Branched actions route on this ('Path Segment'), so the email that fires
+    matches the branch picked in the Success Path panel."""
+    seg = str(segment or "")
+    for key, val in (fields or {}).items():
+        if not str(key).startswith(BRANCH_PREFIX):
+            continue
+        stage = str(key)[len(BRANCH_PREFIX):]
+        members = [s for s in steps if (getattr(s, "stage", "") or "") == stage]
+        segs, chosen = set(), None
+        for s in members:
+            for g in s.gate or []:
+                if str(g.get("column", "")).replace(" ", "").lower() == "prepsegment" \
+                        and str(g.get("op", "")) in ("is", "is any of"):
+                    vals = [v.strip() for v in str(g.get("value", "")).split(",")]
+                    segs.update(vals)
+                    if s.id == str(val) and len(vals) == 1:
+                        chosen = vals[0]
+        if chosen and seg in segs:
+            return chosen
+    return seg
+
+
 def compute_steps(steps, row, events, fields=None, *, today=None,
                   dates=None) -> list:
     """Compute each step's live DISPLAY status for one student on a course.

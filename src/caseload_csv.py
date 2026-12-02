@@ -129,6 +129,10 @@ DISPLAY_TO_CSV: dict[str, str] = {
     # OA prep segment (src/prep_segments: C949 success path v2) — New /
     # Strong / … / OA fail #1-3 / Passed; blank for other courses.
     "Prep Segment": "PrepSegment",
+    # Prep Segment as the success path sees it: the CI's branch choice for
+    # the student wins (Success Path ▸ 'Use this branch'). Branched C949
+    # actions route on this.
+    "Path Segment": "PathSegment",
     # While an OA approval request is open: the suggested answer from the
     # prep segment (Approve / Check first / Hold / Escalate) + why.
     "Approval Suggestion": "ApprovalSuggestion",

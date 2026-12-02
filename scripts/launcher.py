@@ -5519,6 +5519,14 @@ class CaseloadPanel:
             + (f"{step_id!r} (your choice)" if step_id else "automatic")
             + f" ({course}).")
         row = getattr(self, "_qv_row", None)
+        try:
+            for r in [row] + [x for x in (self.app._caseload_rows or [])
+                              if (x.get("StudentID") or "").strip() == sid]:
+                if r:
+                    self.app._apply_path_segment(r, course,
+                                                 sp.get_fields(sid, course))
+        except Exception:
+            pass
         if row:
             try:
                 self._render_success_path(row)
@@ -20563,12 +20571,14 @@ class App:
             for col, key in self._ENGAGEMENT_COLS:
                 r[col] = _num(eg.get(key))
             # Assessment data (OA attempts / scores, pre-assessment %).
+            _pf = (path_fields.get((sid, course))
+                   or path_fields.get((sid, course.upper())) or {})
             self._apply_assess_columns(
                 r, (assess_map.get(sid.lstrip("0")) or {}).get(course.upper()),
                 course=course, topics=(topic_map.get(course.upper()) or {}).get(
                     sid.lstrip("0")),
-                fields=(path_fields.get((sid, course))
-                        or path_fields.get((sid, course.upper())) or {}))
+                fields=_pf)
+            self._apply_path_segment(r, course, _pf)
             # What to study (first pre-A sitting misses → study map).
             _acts = (study_plan.plan(course, (missed_map.get(course.upper()) or {})
                                      .get(sid.lstrip("0")))
@@ -20658,6 +20668,18 @@ class App:
         r["OAStage"] = prep_segments.oa_stage(a or None)
         r["PreARateLine"] = prep_segments.rate_line(course, a or None)
         r["AssessAsOf"] = (a or {}).get("as_of") or ""
+
+    def _apply_path_segment(self, r: dict, course: str, fields=None) -> None:
+        """PathSegment = Prep Segment unless the CI chose another branch on
+        the course's success path (success_path.path_segment)."""
+        seg = r.get("PrepSegment", "") or ""
+        path = (getattr(self, "success_paths", {}) or {}).get(
+            str(course or "").upper())
+        try:
+            r["PathSegment"] = (success_path_store.path_segment(
+                path.steps, seg, fields) if path else seg)
+        except Exception:
+            r["PathSegment"] = seg
 
     @staticmethod
     def _apply_plan_columns(r: dict, plan, course: str) -> None:
