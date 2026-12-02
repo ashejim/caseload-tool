@@ -227,6 +227,7 @@ def test_c949_caseload_columns():
     L.App._apply_assess_columns(r, a, course="C949",
                                 topics={"20700229": 25, "35400256": 0})
     assert r["PrepSegment"] == "OA fail #1 far" and r["OAPointsFromCut"] == -8
+    assert r["OAScores"] == "66" and r["OA1Score"] == 66 and r["OA2Score"] == ""
     assert r["PreAFirstDate"] == "2026-11-01" and r["PreARetakePass"] == "Yes"
     assert r["WeakestCompetency"] == "Explains Algorithms"
     assert r["PreARecursionPct"] == 25 and r["PreABigOPct"] == 0

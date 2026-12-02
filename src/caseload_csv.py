@@ -117,6 +117,13 @@ DISPLAY_TO_CSV: dict[str, str] = {
     "OA Attempts Used": "OAUsed",
     "OA Last Score": "OALastScore",
     "OA Passed": "OAPassed",                       # Yes / No
+    # All OA attempt scores ('61 / 66 / 70') + one column per attempt.
+    "OA Scores": "OAScores",
+    "OA 1": "OA1Score",
+    "OA 2": "OA2Score",
+    "OA 3": "OA3Score",
+    "OA 4": "OA4Score",
+    "OA 5": "OA5Score",
     "OA Approval Requested": "OAApprovalRequested",  # Yes when pending
     "Pre-A First Date": "PreAFirstDate",
     "Days Since First Pre-A": "DaysSinceFirstPreA",

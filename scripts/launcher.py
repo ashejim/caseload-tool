@@ -20707,6 +20707,14 @@ class App:
         r["OALastScore"] = blank(next((t["score"] for t in reversed(sits)
                                        if t.get("score") is not None), None))
         r["OAPassed"] = ("Yes" if oa.get("passed") else "No") if sits else ""
+        # Every OA attempt's score, like the Course cohort view: 'OA Scores'
+        # (e.g. 61 / 66 / 70) and one column per attempt (OA 1 … OA 5).
+        r["OAScores"] = " / ".join(
+            "—" if t.get("score") is None else str(t["score"]) for t in sits)
+        for _i in range(5):
+            r[f"OA{_i + 1}Score"] = (sits[_i]["score"] if _i < len(sits)
+                                     and sits[_i].get("score") is not None
+                                     else "")
         r["OAApprovalRequested"] = "Yes" if oa.get("approval") else ""
         # First pre-A sitting + timing, distance to the cut, next booking.
         first = pre.get("first") or {}
