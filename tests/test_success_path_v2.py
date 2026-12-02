@@ -212,9 +212,14 @@ def test_shared_action_marks_only_the_due_step():
                      {"column": "Prep Segment", "op": "is", "value": "OA fail #2 near"}])]
         app.success_paths = {"C949": SuccessPath(course="C949", steps=steps)}
         app._caseload_rows = [{"StudentID": "1", "CourseCode": "C949",
-                               "PrepSegment": "OA fail #1 near"}]
+                               "PrepSegment": "OA fail #1 near",
+                               "sp:C949:f1": "due", "sp:C949:f2": "blocked"}]
         launcher.App._log_path_step_done(app, "near", "1", "C949")
         assert logged == ["f1"], logged
+        # The loaded row flips at once (a 'step not done' batch filter can't
+        # pick the student again before the next reload).
+        assert app._caseload_rows[0]["sp:C949:f1"] == "done"
+        assert app._caseload_rows[0]["sp:C949:f2"] == "blocked"
     finally:
         for k, v in real.items():
             setattr(sp, k, v)

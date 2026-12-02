@@ -29684,6 +29684,13 @@ class App:
                         success_path_store.EVENT_COMPLETED,
                         source=f"action:{name}"):
                     changed.append(step.description or step.id)
+                    # Flip the loaded row's sp:<course>:<step> column now, so
+                    # a filter like 'welcome step is none of done' can't pick
+                    # the student again before the next caseload reload.
+                    col = self._sp_col(self._norm_course(course), step.id)
+                    for r in (self._caseload_rows or []):
+                        if (r.get("StudentID") or "").strip() == sid and col in r:
+                            r[col] = "done"
             if changed:
                 self._append_log(
                     "  ↳ Success Path: marked "
