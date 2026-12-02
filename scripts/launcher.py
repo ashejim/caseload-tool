@@ -19141,6 +19141,18 @@ class App:
                 f"{scenario.name!r}: cancelled at branch-overlap warning.")
             return None
         extra = None
+        if unmatched and self._shared_branch_conditions(scenario):
+            # The action has a precondition (conditions every branch shares)
+            # and these students meet it but fit no branch — e.g. a C949
+            # student not in any of the action's situations, or whose step is
+            # already done. They aren't for this action: leave them out.
+            self._append_log(
+                f"  ↳ {len(unmatched)} student(s) fit none of "
+                f"{scenario.name!r}'s branches (not in those situations, or "
+                "the step is already done) — left out.")
+            ids = {id(r) for r in unmatched}
+            rows = [r for r in rows if id(r) not in ids]
+            unmatched = []
         if unmatched:
             routed = self._route_unmatched(scenario, unmatched)
             if routed is None:

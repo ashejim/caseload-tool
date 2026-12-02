@@ -119,6 +119,37 @@ def test_conditions_every_branch_shares_are_a_precondition():
     assert launcher.App._shared_branch_conditions(sc2) == []
 
 
+def test_unmatched_students_inside_the_precondition_are_left_out_quietly():
+    from scripts import launcher
+    from src.scenarios import BranchConfig, ScenarioConfig
+    app = object.__new__(launcher.App)
+    logs = []
+    app._append_log = lambda m, **k: logs.append(m)
+    app._route_unmatched = lambda *a: (_ for _ in ()).throw(
+        AssertionError("no prompt when the action has a precondition"))
+    course = {"column": "CourseCode", "op": "is", "value": "C949"}
+    sc = ScenarioConfig(name="C949 pre-A follow-up", hotkey="", close_tab_after=True,
+                        branches=[BranchConfig(title="Strong", conditions=[
+                            course, {"column": "PathSegment", "op": "is",
+                                     "value": "Strong"}])])
+    rows = [{"StudentID": "1", "CourseCode": "C949", "PathSegment": "Strong"},
+            {"StudentID": "2", "CourseCode": "C949", "PathSegment": "OA fail #1 far"}]
+    g = launcher.App._resolve_branch_groups(app, sc, rows)
+    assert [(b.title, [r["StudentID"] for r in rs]) for b, rs in g] == [("Strong", ["1"])]
+    assert any("1 student(s) fit none" in m for m in logs)
+    # Without a shared precondition the prompt still guards unmatched rows.
+    asked = []
+    app._route_unmatched = lambda s, u: asked.append(len(u)) or {}
+    sc2 = ScenarioConfig(name="x", hotkey="", close_tab_after=True,
+                         branches=[BranchConfig(title="Strong", conditions=[
+                             {"column": "PathSegment", "op": "is", "value": "Strong"}]),
+                             BranchConfig(title="Near", conditions=[
+                                 {"column": "PathSegment", "op": "is",
+                                  "value": "Near miss"}])])
+    launcher.App._resolve_branch_groups(app, sc2, rows)
+    assert asked == [1]
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
