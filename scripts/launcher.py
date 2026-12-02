@@ -18993,6 +18993,14 @@ class App:
                 compiled.append(False)
                 continue
             compiled.append([caseload_filter.rewrite_task_filter(f) for f in filters])
+        # A branch whose conditions are ONLY the ones every branch shares (the
+        # action's precondition, e.g. C949 + not yet welcomed) is the
+        # fall-through 'else' too — exempt it from the overlap warning.
+        _key = lambda c: (str(c.get("column", "")), str(c.get("op", "")),
+                          str(c.get("value", "")))
+        _shared = {_key(c) for c in self._shared_branch_conditions(scenario)}
+        fallback = {i for i, b in enumerate(branches) if b.conditions and
+                    all(_key(c) in _shared for c in b.conditions)}
         per_row: dict = {}
         overlaps: dict = {}
         unmatched: list = []
@@ -19008,7 +19016,8 @@ class App:
                 unmatched.append(r)
             # A catch-all (no conditions) is MEANT to overlap everything — it's
             # the fall-through. Only flag two CONDITIONED branches co-matching.
-            cond_m = [i for i in m if compiled[i] is not None]
+            cond_m = [i for i in m if compiled[i] is not None
+                      and i not in fallback]
             for a in range(len(cond_m)):
                 for c in range(a + 1, len(cond_m)):
                     key = (cond_m[a], cond_m[c])
@@ -19061,6 +19070,46 @@ class App:
         return ask_yes_no_topmost(
             self.root, "Branches overlap", msg,
             yes_label="Continue (first match)", no_label="Cancel fire")
+
+    @staticmethod
+    def _shared_branch_conditions(scenario) -> list:
+        """Conditions that EVERY branch of a branched action has (same column,
+        op and value) — the action's precondition, e.g. 'Course Code is C949'
+        + 'welcome step is none of done'. [] when any branch is a catch-all
+        or nothing is shared."""
+        branches = list(getattr(scenario, "branches", None) or [])
+        if not branches:
+            return []
+        key = lambda c: (str(c.get("column", "")), str(c.get("op", "")),
+                         str(c.get("value", "")))
+        common = [c for c in (branches[0].conditions or [])]
+        for b in branches[1:]:
+            ks = {key(c) for c in (b.conditions or [])}
+            common = [c for c in common if key(c) in ks]
+        return common
+
+    def _apply_shared_branch_conditions(self, scenario, rows):
+        """Narrow ``rows`` to students meeting the conditions every branch
+        shares, BEFORE branch routing — so students the action isn't for
+        (another course, already welcomed) are left out quietly instead of
+        landing in the 'don't match any branch' prompt. Returns the rows, or
+        None if a condition column is missing (logged; nothing fires)."""
+        shared = self._shared_branch_conditions(scenario)
+        if not shared or not rows:
+            return rows
+        from dataclasses import replace as _replace
+        keep, _skipped, broken = self._apply_fire_filters(
+            _replace(scenario, fire_filters=shared), rows,
+            f"{scenario.name!r}")
+        if broken:
+            return None
+        if len(keep) < len(rows):
+            what = "; ".join(f"{c.get('column')} {c.get('op')} "
+                             f"{c.get('value', '')}".strip() for c in shared)
+            self._append_log(
+                f"  ↳ {len(keep)} of {len(rows)} student(s) meet what every "
+                f"branch requires ({what}).")
+        return keep
 
     def _route_unmatched(self, scenario, unmatched):
         """Unmatched override: let the user route students who match NO branch
@@ -19232,6 +19281,9 @@ class App:
                 f"  ↳ the action's batch filters keep {len(keep)} of "
                 f"{len(rows)} caseload students.")
             rows = keep
+        rows = self._apply_shared_branch_conditions(scenario, rows)
+        if rows is None:
+            return
         groups = self._resolve_branch_groups(scenario, rows)
         if groups is None:
             return  # cancelled at an overlap / unmatched safeguard
@@ -20151,6 +20203,9 @@ class App:
                         gate_filters=False)
                 finally:
                     self._set_idle()
+                return
+            rows = self._apply_shared_branch_conditions(scenario, rows)
+            if rows is None:
                 return
             groups = self._resolve_branch_groups(scenario, rows)
             if groups is None:

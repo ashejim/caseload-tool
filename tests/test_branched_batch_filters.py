@@ -57,6 +57,68 @@ def test_branched_batch_honours_batch_filters():
         launcher.caseload_csv.csv_age_human = real_age
 
 
+def test_conditions_every_branch_shares_are_a_precondition():
+    """No batch block (the action editor drops it for branched actions): the
+    conditions every branch shares narrow the caseload first, so students the
+    action isn't for never reach the 'don't match any branch' prompt."""
+    from scripts import launcher
+    from src.scenarios import BranchConfig, ScenarioConfig
+    app = object.__new__(launcher.App)
+    logs = []
+    app._append_log = lambda m, **k: logs.append(m)
+    app._warn_if_caseload_stale = lambda *a: None
+    groups = {}
+
+    def preflight(scenario, batch=True):
+        return False                           # stop after routing
+    app._branched_preflight = preflight
+    real_resolve = launcher.App._resolve_branch_groups
+
+    def resolve(scenario, rows):
+        g = real_resolve(app, scenario, rows)
+        groups["g"] = [(b.title, [r["StudentID"] for r in rs]) for b, rs in g]
+        return g
+    app._resolve_branch_groups = resolve
+    app._route_unmatched = lambda *a: (_ for _ in ()).throw(
+        AssertionError("unmatched prompt should not appear"))
+    app._row_name_and_query = lambda r: (r.get("StudentID"), r.get("StudentID"))
+    guard = [{"column": "CourseCode", "op": "is", "value": "C949"},
+             {"column": "sp:C949:welcome", "op": "is none of",
+              "value": "done, skipped"}]
+    sc = ScenarioConfig(name="C949 welcome", hotkey="", close_tab_after=True,
+                        branches=[
+                            BranchConfig(title="New", conditions=guard + [
+                                {"column": "PathSegment", "op": "is",
+                                 "value": "New (no pre-A)"}]),
+                            BranchConfig(title="Already started",
+                                         conditions=list(guard))])
+    assert [c["column"] for c in launcher.App._shared_branch_conditions(sc)] == \
+        ["CourseCode", "sp:C949:welcome"]
+    app._caseload_rows = [
+        {"StudentID": "1", "CourseCode": "C949", "sp:C949:welcome": "due",
+         "PathSegment": "New (no pre-A)"},
+        {"StudentID": "2", "CourseCode": "C949", "sp:C949:welcome": "done",
+         "PathSegment": "Strong"},
+        {"StudentID": "3", "CourseCode": "C769", "sp:C949:welcome": "off-path",
+         "PathSegment": ""},
+        {"StudentID": "4", "CourseCode": "C949", "sp:C949:welcome": "due",
+         "PathSegment": ""}]
+    real_age = launcher.caseload_csv.csv_age_human
+    launcher.caseload_csv.csv_age_human = lambda p: "now"
+    try:
+        launcher.App._fire_branched_batch(app, sc, "")
+    finally:
+        launcher.caseload_csv.csv_age_human = real_age
+    assert groups["g"] == [("New", ["1"]), ("Already started", ["4"])], groups
+    assert any("2 of 4 student(s) meet what every branch requires" in m
+               for m in logs)
+    # A catch-all with no conditions means nothing is shared.
+    sc2 = ScenarioConfig(name="x", hotkey="", close_tab_after=True,
+                         branches=[BranchConfig(title="a", conditions=guard),
+                                   BranchConfig(title="else")])
+    assert launcher.App._shared_branch_conditions(sc2) == []
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
