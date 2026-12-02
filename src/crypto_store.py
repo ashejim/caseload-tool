@@ -10,10 +10,15 @@ Design
 ------
 - Crypto is STDLIB-ONLY (no `cryptography`/`pycryptodome`): a password is
   stretched with ``hashlib.scrypt`` into a 32-byte master key; files are
-  encrypted with an HMAC-SHA256 keystream (counter mode) and authenticated
-  encrypt-then-MAC with a separate HMAC-SHA256 tag. This is a standard,
-  well-understood construction (HMAC-SHA256 as the PRF in CTR + a MAC), not a
-  home-grown cipher. Adequate for local file-at-rest protection.
+  encrypted with a keystream and authenticated encrypt-then-MAC with a
+  separate HMAC-SHA256 tag.
+  Format v2 (current): the keystream is keyed SHAKE-256 (an extendable-output
+  function used as a PRF/stream: SHAKE256(label | key | nonce | chunk index)
+  per 1 MiB chunk) — C-speed, so a 600 MB history.db encrypts in seconds, and
+  files are processed in streaming chunks. Format v1 (read-only now): an
+  HMAC-SHA256 counter-mode keystream — correct but a Python loop per 32 bytes
+  (minutes for a large DB). v1 files decrypt fine and are rewritten as v2 on
+  the next save. Both are standard constructions, not home-grown ciphers.
 - Lifecycle (owned by the caller): on unlock, each ``X.enc`` is decrypted to
   its plain path ``X``; the app runs against plaintext; on exit each ``X`` is
   re-encrypted to ``X.enc`` and the plaintext shredded. Crash-safe: a plaintext
@@ -42,7 +47,8 @@ from pathlib import Path
 from typing import Optional
 
 MAGIC = b"SFEN"          # SalesForce ENcrypted — file/blob header
-VERSION = 1
+VERSION = 2              # what new files are written as (v1 still readable)
+_CHUNK = 1 << 20         # v2 keystream / streaming chunk (part of the format)
 _HEADER_LEN = 4 + 1 + 16 + 32   # magic + version + nonce + tag
 # scrypt cost. n=2**15 (~32k) keeps unlock well under a second on a laptop
 # while making offline guessing expensive. maxmem sized for n*r*128 headroom.
@@ -81,6 +87,24 @@ def _keystream(enc_key: bytes, nonce: bytes, n: int) -> bytes:
     return bytes(out[:n])
 
 
+def _ks2(enc_key: bytes, nonce: bytes, index: int, n: int) -> bytes:
+    """Format-v2 keystream for chunk ``index`` (``n`` ≤ _CHUNK bytes):
+    keyed SHAKE-256 over a domain label, the key, the nonce and the chunk
+    index — fast (C) and random-access."""
+    return hashlib.shake_256(
+        b"sfen-ks-v2" + enc_key + nonce + index.to_bytes(8, "big")).digest(n)
+
+
+def _crypt_v2(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:
+    """XOR ``data`` with the v2 keystream (encrypt == decrypt), chunk by
+    chunk so memory stays bounded by the chunk size."""
+    out = bytearray()
+    for i in range(0, len(data), _CHUNK):
+        c = data[i:i + _CHUNK]
+        out += _xor(c, _ks2(enc_key, nonce, i // _CHUNK, len(c)))
+    return bytes(out)
+
+
 def _xor(data: bytes, ks: bytes) -> bytes:
     """Fast big-integer XOR (C-level) so multi-MB DBs aren't a Python byte loop."""
     if not data:
@@ -90,10 +114,11 @@ def _xor(data: bytes, ks: bytes) -> bytes:
 
 
 def encrypt(master: bytes, plaintext: bytes) -> bytes:
-    """Encrypt-then-MAC. Returns magic|ver|nonce(16)|tag(32)|ciphertext."""
+    """Encrypt-then-MAC (format v2). Returns magic|ver|nonce(16)|tag(32)|
+    ciphertext."""
     enc_key, mac_key = _subkeys(master)
     nonce = os.urandom(16)
-    ct = _xor(plaintext, _keystream(enc_key, nonce, len(plaintext)))
+    ct = _crypt_v2(enc_key, nonce, plaintext)
     head = MAGIC + bytes([VERSION]) + nonce
     tag = hmac.new(mac_key, head + ct, hashlib.sha256).digest()
     return head + tag + ct
@@ -114,7 +139,11 @@ def decrypt(master: bytes, blob: bytes) -> bytes:
     expect = hmac.new(mac_key, head + ct, hashlib.sha256).digest()
     if not hmac.compare_digest(tag, expect):
         raise ValueError("authentication failed — wrong password or corrupt file")
-    return _xor(ct, _keystream(enc_key, nonce, len(ct)))
+    if ver == 1:
+        return _xor(ct, _keystream(enc_key, nonce, len(ct)))
+    if ver == 2:
+        return _crypt_v2(enc_key, nonce, ct)
+    raise ValueError(f"unknown encrypted format version {ver}")
 
 
 def is_encrypted(data: bytes) -> bool:
@@ -309,25 +338,102 @@ class DataVault:
 
     # -- file encryption ------------------------------------------------------
     def encrypt_file(self, plain: Path, enc: Path) -> None:
-        """Encrypt `plain` → `enc` atomically (requires an unlocked vault)."""
+        """Encrypt `plain` → `enc` atomically (requires an unlocked vault).
+        Format v2, STREAMED in chunks (bounded memory): the tag is written
+        into the header once the whole ciphertext has been MACed."""
         if self._master is None:
             raise RuntimeError("vault is locked")
-        data = Path(plain).read_bytes()
-        blob = encrypt(self._master, data)
+        enc_key, mac_key = _subkeys(self._master)
+        nonce = os.urandom(16)
+        head = MAGIC + bytes([VERSION]) + nonce
+        mac = hmac.new(mac_key, head, hashlib.sha256)
         tmp = Path(enc).with_suffix(Path(enc).suffix + ".tmp")
-        tmp.write_bytes(blob)
+        with open(plain, "rb") as fin, open(tmp, "wb") as fout:
+            fout.write(head + b"\0" * 32)
+            i = 0
+            while True:
+                c = fin.read(_CHUNK)
+                if not c:
+                    break
+                ct = _xor(c, _ks2(enc_key, nonce, i, len(c)))
+                mac.update(ct)
+                fout.write(ct)
+                i += 1
+            fout.seek(len(head))
+            fout.write(mac.digest())
         os.replace(tmp, enc)
+
+    def _v2_stream(self, enc: Path):
+        """(version, header, nonce, tag, file) for an .enc — the caller reads
+        the ciphertext from the returned open file and closes it."""
+        f = open(enc, "rb")
+        h = f.read(_HEADER_LEN)
+        if len(h) < _HEADER_LEN or h[:4] != MAGIC:
+            f.close()
+            raise ValueError("not an encrypted file")
+        return h[4], h[:21], h[5:21], h[21:53], f
 
     def decrypt_file(self, enc: Path, plain: Path) -> None:
         """Decrypt `enc` → `plain` atomically (requires an unlocked vault).
-        Raises on a bad MAC — caller must NOT delete anything on failure."""
+        Raises on a bad MAC — caller must NOT delete anything on failure.
+        v2 is streamed: decrypted to a temp file while MACing, and only moved
+        into place if the tag checks out."""
         if self._master is None:
             raise RuntimeError("vault is locked")
-        blob = Path(enc).read_bytes()
-        data = decrypt(self._master, blob)
         tmp = Path(plain).with_suffix(Path(plain).suffix + ".tmp")
-        tmp.write_bytes(data)
+        ver, head, nonce, tag, f = self._v2_stream(enc)
+        if ver != 2:
+            f.close()
+            data = decrypt(self._master, Path(enc).read_bytes())
+            tmp.write_bytes(data)
+            os.replace(tmp, plain)
+            return
+        enc_key, mac_key = _subkeys(self._master)
+        mac = hmac.new(mac_key, head, hashlib.sha256)
+        try:
+            with f, open(tmp, "wb") as fout:
+                i = 0
+                while True:
+                    ct = f.read(_CHUNK)
+                    if not ct:
+                        break
+                    mac.update(ct)
+                    fout.write(_xor(ct, _ks2(enc_key, nonce, i, len(ct))))
+                    i += 1
+            if not hmac.compare_digest(tag, mac.digest()):
+                raise ValueError("authentication failed — wrong password or "
+                                 "corrupt file")
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
         os.replace(tmp, plain)
+
+    def verify_file(self, enc: Path, plain: Path) -> bool:
+        """True when `enc` authenticates AND decrypts to exactly `plain`'s
+        bytes — streamed chunk by chunk (no whole-file copies in memory). The
+        safety check before the plaintext is shredded."""
+        if self._master is None:
+            raise RuntimeError("vault is locked")
+        ver, head, nonce, tag, f = self._v2_stream(enc)
+        if ver != 2:
+            f.close()
+            return self.decrypt_bytes_of(enc) == Path(plain).read_bytes()
+        enc_key, mac_key = _subkeys(self._master)
+        mac = hmac.new(mac_key, head, hashlib.sha256)
+        with f, open(plain, "rb") as fp:
+            i = 0
+            while True:
+                ct = f.read(_CHUNK)
+                pt = fp.read(_CHUNK)
+                if not ct and not pt:
+                    break
+                if len(ct) != len(pt):
+                    return False
+                mac.update(ct)
+                if _xor(ct, _ks2(enc_key, nonce, i, len(ct))) != pt:
+                    return False
+                i += 1
+        return hmac.compare_digest(tag, mac.digest())
 
     def decrypt_bytes_of(self, enc: Path) -> bytes:
         """Decrypt `enc` and return the plaintext bytes (no file written)."""
@@ -400,6 +506,14 @@ class ManagedFiles:
     def __init__(self, vault: DataVault, plain_paths):
         self.vault = vault
         self.files = [Path(p) for p in plain_paths]
+        # (size, mtime_ns) of each plaintext right after decrypt_all wrote it
+        # — lock_all skips re-encrypting a file that hasn't changed since.
+        self._decrypted_sig: dict = {}
+
+    @staticmethod
+    def _sig(p: Path):
+        st = p.stat()
+        return (st.st_size, st.st_mtime_ns)
 
     @staticmethod
     def enc_path(plain: Path) -> Path:
@@ -440,6 +554,7 @@ class ManagedFiles:
                         stamp = time.strftime("%Y%m%d-%H%M%S")
                         plain.replace(Path(f"{plain}.stray-{stamp}"))
                     self.vault.decrypt_file(enc, plain)
+                    self._decrypted_sig[str(plain)] = self._sig(plain)
             except Exception as e:
                 errors.append(f"{plain.name}: {e}")
         return errors
@@ -461,10 +576,15 @@ class ManagedFiles:
                     pass
             enc = self.enc_path(plain)
             try:
-                original = plain.read_bytes()
-                _backup_enc(enc, len(original))
+                # Unchanged since this session decrypted it: the .enc already
+                # holds exactly these bytes — just shred the plaintext.
+                if enc.exists() and self._decrypted_sig.get(str(plain)) \
+                        == self._sig(plain):
+                    _shred(plain)
+                    continue
+                _backup_enc(enc, plain.stat().st_size)
                 self.vault.encrypt_file(plain, enc)
-                if self.vault.decrypt_bytes_of(enc) != original:
+                if not self.vault.verify_file(enc, plain):
                     errors.append(f"{plain.name}: verify mismatch — kept plaintext")
                     continue
                 _shred(plain)
@@ -482,10 +602,9 @@ class ManagedFiles:
                 continue
             enc = self.enc_path(plain)
             try:
-                original = plain.read_bytes()
-                _backup_enc(enc, len(original))
+                _backup_enc(enc, plain.stat().st_size)
                 self.vault.encrypt_file(plain, enc)
-                if self.vault.decrypt_bytes_of(enc) != original:
+                if not self.vault.verify_file(enc, plain):
                     errors.append(f"{plain.name}: verify mismatch")
             except Exception as e:
                 errors.append(f"{plain.name}: {e}")
@@ -501,9 +620,8 @@ class ManagedFiles:
             if not plain.exists() or enc.exists():
                 continue
             try:
-                original = plain.read_bytes()
                 self.vault.encrypt_file(plain, enc)
-                if self.vault.decrypt_bytes_of(enc) != original:
+                if not self.vault.verify_file(enc, plain):
                     enc.unlink(missing_ok=True)
                     errors.append(f"{plain.name}: verify mismatch — not encrypted")
             except Exception as e:

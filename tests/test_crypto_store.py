@@ -142,6 +142,86 @@ def test_lock_all_keeps_previous_enc_and_dated_backup_on_shrink():
         assert v.decrypt_bytes_of(enc) == b"tiny"
 
 
+def _v1_blob(master, plaintext):
+    """A format-v1 blob exactly as the previous version wrote it (HMAC-SHA256
+    counter keystream) — v2 code must still read these."""
+    import hashlib
+    import hmac
+    enc_key, mac_key = crypto_store._subkeys(master)
+    nonce = os.urandom(16)
+    ct = crypto_store._xor(plaintext, crypto_store._keystream(enc_key, nonce,
+                                                              len(plaintext)))
+    head = crypto_store.MAGIC + bytes([1]) + nonce
+    return head + hmac.new(mac_key, head + ct, hashlib.sha256).digest() + ct
+
+
+def test_v1_files_still_decrypt_and_are_rewritten_as_v2():
+    with tempfile.TemporaryDirectory() as d:
+        v = _vault(d)
+        plain, enc = Path(d) / "history.db", Path(d) / "history.db.enc"
+        data = os.urandom(300_000)
+        enc.write_bytes(_v1_blob(v._master, data))
+        assert crypto_store.decrypt(v._master, enc.read_bytes()) == data
+        mf = crypto_store.ManagedFiles(v, [plain])
+        assert mf.decrypt_all() == [] and plain.read_bytes() == data
+        plain.write_bytes(data + b"more")           # changed this session
+        assert mf.lock_all() == [] and not plain.exists()
+        assert enc.read_bytes()[4] == 2              # now format v2
+        assert v.decrypt_bytes_of(enc) == data + b"more"
+
+
+def test_v2_streams_multi_chunk_files_and_detects_tampering():
+    with tempfile.TemporaryDirectory() as d:
+        v = _vault(d)
+        plain, enc = Path(d) / "big.db", Path(d) / "big.db.enc"
+        data = os.urandom(crypto_store._CHUNK * 2 + 12345)   # 3 chunks
+        plain.write_bytes(data)
+        v.encrypt_file(plain, enc)
+        assert v.verify_file(enc, plain)
+        out = Path(d) / "out.db"
+        v.decrypt_file(enc, out)
+        assert out.read_bytes() == data
+        assert crypto_store.decrypt(v._master, enc.read_bytes()) == data
+        # in-memory and streamed encryptions agree on the format
+        blob = crypto_store.encrypt(v._master, data)
+        assert crypto_store.decrypt(v._master, blob) == data
+        # Flip one ciphertext byte: verify fails, decrypt refuses + leaves
+        # no temp / output behind.
+        b = bytearray(enc.read_bytes())
+        b[-5] ^= 1
+        enc.write_bytes(bytes(b))
+        assert not v.verify_file(enc, plain)
+        out.unlink()
+        try:
+            v.decrypt_file(enc, out)
+            assert False, "tampered file should not decrypt"
+        except ValueError:
+            pass
+        assert not out.exists() and not Path(str(out) + ".tmp").exists()
+        # A different plaintext of the same length doesn't verify either.
+        v.encrypt_file(plain, enc)
+        other = Path(d) / "other.db"
+        other.write_bytes(os.urandom(len(data)))
+        assert not v.verify_file(enc, other)
+
+
+def test_lock_all_skips_reencrypting_unchanged_files():
+    with tempfile.TemporaryDirectory() as d:
+        v = _vault(d)
+        a, b = Path(d) / "a.db", Path(d) / "b.db"
+        a.write_bytes(b"A" * 5000)
+        b.write_bytes(b"B" * 5000)
+        mf = crypto_store.ManagedFiles(v, [a, b])
+        assert mf.lock_all() == []
+        assert mf.decrypt_all() == []
+        enc_a_before = Path(str(a) + ".enc").read_bytes()
+        b.write_bytes(b"B" * 6000)                  # only b changes
+        assert mf.lock_all() == []
+        assert not a.exists() and not b.exists()
+        assert Path(str(a) + ".enc").read_bytes() == enc_a_before   # untouched
+        assert v.decrypt_bytes_of(Path(str(b) + ".enc")) == b"B" * 6000
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
