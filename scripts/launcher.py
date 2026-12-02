@@ -17922,13 +17922,45 @@ class App:
 
         self.worker.submit_mongoose_login_check(on_done)
         with self._waiting("Mongoose", "checking sign-in"):
-            self.root.wait_variable(done_var)
+            answered = self._wait_or_timeout(done_var, 60)
+        if not answered:
+            self._append_log(
+                "Mongoose sign-in check got no answer in 60 s — the browser is "
+                f"{self._worker_activity()}. Nothing was sent. Try again when "
+                "that finishes, or use ↻ Restart browser if it's stuck.",
+                error=True)
+            return False
         if not holder["ok"]:
             self._append_log(
                 "Mongoose isn't signed in — opened it for you. Sign in to "
                 "Mongoose, then re-fire the action. (Texts/emails/notes were "
                 "NOT run.)", error=True)
         return holder["ok"]
+
+    def _wait_or_timeout(self, var, seconds: float) -> bool:
+        """wait_variable(var) but give up after ``seconds``; True if it was
+        set (answered), False on timeout. The UI keeps running meanwhile."""
+        st = {"timeout": False}
+
+        def _expire():
+            st["timeout"] = True
+            try:
+                var.set(var.get())
+            except Exception:
+                pass
+        aid = self.root.after(int(seconds * 1000), _expire)
+        self.root.wait_variable(var)
+        try:
+            self.root.after_cancel(aid)
+        except Exception:
+            pass
+        return not st["timeout"]
+
+    def _worker_activity(self) -> str:
+        try:
+            return self.worker.activity()
+        except Exception:
+            return "not reporting what it's doing"
 
     def _ensure_salesforce_logged_in(self) -> bool:
         """Pre-flight for a note-filing action: confirm the Salesforce session
@@ -17962,7 +17994,14 @@ class App:
 
         self.worker.submit_salesforce_login_check(on_done)
         with self._waiting("Salesforce", "checking sign-in"):
-            self.root.wait_variable(done_var)
+            answered = self._wait_or_timeout(done_var, 90)
+        if not answered:
+            self._append_log(
+                "Salesforce sign-in check got no answer in 90 s — the browser "
+                f"is {self._worker_activity()}. Nothing was sent. Try again "
+                "when that finishes, or use ↻ Restart browser if it's stuck.",
+                error=True)
+            return False
         if not holder["ok"]:
             self._append_log(
                 "Couldn't find a signed-in Salesforce page — brought the "

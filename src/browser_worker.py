@@ -886,6 +886,8 @@ class BrowserWorker:
                     self.q.put(cmd)          # retry after a short wait
                     time.sleep(2)
                     continue
+                self._current_cmd = (cmd[0] if isinstance(cmd, tuple) and cmd
+                                     else str(cmd), time.time())
                 try:
                     self._dispatch_command(ctx, cmd)
                 except Exception as e:
@@ -904,6 +906,8 @@ class BrowserWorker:
                         f"Command {cmd[0]!r} failed: {e}. Worker still "
                         "running; use \u21bb Restart browser if it's stuck."
                     )
+                finally:
+                    self._current_cmd = None
 
     # WGU single sign-on chain + Salesforce login pages. While one is open
     # the user is signing in: navigating ANY tab restarts the SAML / PingID
@@ -915,7 +919,8 @@ class BrowserWorker:
         "pingfed", "pingone.com", "pingid", "authenticator.ping",
         "secur/frontdoor", "secur/contentdoor")
     # Commands that never navigate — fine to run while the user signs in.
-    _SIGNIN_SAFE_CMDS = frozenset({"OVERLAY_CLEAR", "L360_DISCOVER", "L360_PROBE"})
+    _SIGNIN_SAFE_CMDS = frozenset({"OVERLAY_CLEAR", "L360_DISCOVER", "L360_PROBE",
+                                   "SALESFORCE_LOGIN_CHECK"})
     _SIGNIN_WAIT_MAX_S = 600            # a sign-in tab left open → stop waiting
 
     def _signin_in_progress(self, ctx) -> str:
@@ -934,6 +939,46 @@ class BrowserWorker:
             if any(m in url for m in self._SIGNIN_URL_MARKERS):
                 return urlsplit(url).netloc or url[:60]
         return ""
+
+    # Human names for the commands a user may end up waiting behind.
+    _CMD_LABELS = {
+        "COURSE_ASSESS": "an assessment import batch",
+        "APPROVAL_CHECK": "the OA approval check",
+        "L360_NOTES": "a Learner360 notes pull",
+        "FETCH_NOTES": "loading a student's notes",
+        "L360_COHORT": "a course-cohort pull",
+        "L360_ACTIVITY": "a Learner360 activity pull",
+        "L360_MOMI": "a Learner360 MOMI pull",
+        "L360_MOMI_STEP": "a Learner360 MOMI pull",
+        "L360_PLAN": "a degree-plan pull",
+        "REFRESH_ROSTER": "the course roster refresh",
+        "SCRAPE_ALL_TASK_STATUS": "reading task pass/fail",
+        "DOWNLOAD_CASELOAD_CSV": "downloading the caseload",
+        "READ_EA_DASHBOARD": "reading Essential Actions",
+        "CPT": "a CPT scrape",
+    }
+
+    def activity(self) -> str:
+        """What the worker is doing right now, in words, for a 'still waiting'
+        message: a held sign-in, the running command (+ seconds), and how
+        many commands are queued behind it. Thread-safe enough (read-only)."""
+        parts = []
+        t0 = getattr(self, "_signin_wait_t0", None)
+        if t0:
+            parts.append(f"waiting for a sign-in page in the browser to be "
+                         f"finished ({int(time.time() - t0)} s so far)")
+        cur = getattr(self, "_current_cmd", None)
+        if cur:
+            name, started = cur
+            parts.append(f"busy with {self._CMD_LABELS.get(name, name)} "
+                         f"({int(time.time() - started)} s)")
+        try:
+            n = self.q.qsize()
+        except Exception:
+            n = 0
+        if n:
+            parts.append(f"{n} more queued")
+        return "; ".join(parts) or "not reporting any work"
 
     def _hold_for_signin(self, ctx, cmd) -> bool:
         """True = put ``cmd`` back and wait: a sign-in page is open and the
