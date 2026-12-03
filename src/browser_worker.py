@@ -507,6 +507,8 @@ class BrowserWorker:
                         # to this page on every tick (a failing push, or a
                         # page that keeps resetting, used to re-send it each
                         # second — minutes of CPU, the UI starved).
+                        if getattr(self, "_overlay_push_log", None) is None:
+                            self._overlay_push_log = {}
                         self._overlay_push_log[id(pg)] = (snap.get("v"),
                                                           time.time(), ok)
                 # Edits made in the panel (e.g. pronouns) → the app.
@@ -523,7 +525,7 @@ class BrowserWorker:
         C-speed; non-JSON values fall back to str()."""
         import json as _json
         v = snap.get("v")
-        if not self._overlay_json or self._overlay_json[0] != v:
+        if not getattr(self, "_overlay_json", None) or self._overlay_json[0] != v:
             self._overlay_json = (v, _json.dumps(snap, separators=(",", ":"),
                                                  default=str))
         return self._overlay_json[1]
@@ -533,7 +535,7 @@ class BrowserWorker:
         """False while this same snapshot version was pushed to this page
         recently: within ``after_ok`` s of a successful push (the page reset
         its copy) or ``after_fail`` s of a failed one."""
-        f = self._overlay_push_log.get(id(pg))
+        f = (getattr(self, "_overlay_push_log", None) or {}).get(id(pg))
         if not f or f[0] != version:
             return True
         return time.time() - f[1] >= (after_ok if f[2] else after_fail)

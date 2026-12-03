@@ -113,6 +113,9 @@ def test_worker_tick_installs_pushes_and_clears():
                                   _overlay_snap=l360_overlay.build_snapshot(
                                       ROWS, STEPS, version=1))
         w._overlay_pages = BW._overlay_pages.__get__(w)
+        for _m in ("_overlay_may_push", "_overlay_snapshot_json"):
+            setattr(w, _m, getattr(BW, _m).__get__(w))
+        w._overlay_json, w._overlay_push_log = None, {}
         BW._overlay_tick(w, ctx)
         pg.wait_for_timeout(700)
         assert pg.evaluate(
@@ -1212,6 +1215,9 @@ def test_pronoun_edit_round_trip():
                                   _overlay_snap=snap,
                                   on_overlay_actions=lambda a: got.extend(a))
         w._overlay_pages = BW._overlay_pages.__get__(w)
+        for _m in ("_overlay_may_push", "_overlay_snapshot_json"):
+            setattr(w, _m, getattr(BW, _m).__get__(w))
+        w._overlay_json, w._overlay_push_log = None, {}
         BW._overlay_tick(w, ctx)
         pg.wait_for_timeout(700)
         root = "document.querySelector('[data-cn=panel]').shadowRoot"
