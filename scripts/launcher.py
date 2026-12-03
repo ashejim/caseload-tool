@@ -19484,6 +19484,12 @@ class App:
                     f"{e}", error=True)
                 return None, []
         prompt_vars = prompt_vars or {}
+        # A text using STUDENT variables ({{preferred_name}}, {{first_name}}, …)
+        # can't go as one shared group compose — each student gets their own
+        # rendered text (a one-member group). Shared texts still group.
+        import re as _re
+        _used = set(_re.findall(r"\{\{\s*(\w+)\s*\}\}", body_tmpl or ""))
+        personal = bool(_used - {"course_code"} - set(prompt_vars))
         groups: dict = {}
         order: list = []
         skipped_names: list = []
@@ -19515,11 +19521,13 @@ class App:
                 window_end_hour=tcfg.window_end_hour)
             sig = ((slot.date_str, slot.hour12, slot.minute, slot.ampm)
                    if slot is not None else ("unknown",))
-            key = (inbox_label, sig)
+            key = (inbox_label, sig) + ((rv.get("student_id") or name,)
+                                        if personal else ())
             g = groups.get(key)
             if g is None:
                 g = {"inbox_label": inbox_label, "course": course, "slot": slot,
-                     "members": [], "defaulted": 0, "tzs": set(), "sf": 0}
+                     "members": [], "defaulted": 0, "tzs": set(), "sf": 0,
+                     "vars": rv if personal else None}
                 groups[key] = g
                 order.append(key)
             g["members"].append({
@@ -19538,6 +19546,8 @@ class App:
         for key in order:
             g = groups[key]
             gvars = {"course_code": g["course"]}  # group-level vars only
+            if g.get("vars"):                     # personal: this student's
+                gvars.update(g["vars"])
             gvars.update(prompt_vars)
             body = tm.render_message(body_tmpl, gvars)
             issues: list = []
