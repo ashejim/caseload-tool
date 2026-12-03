@@ -6812,6 +6812,13 @@ class CaseloadPanel:
                                        everyone="all" in low,
                                        labeled="labeled" in low)
             return "break"
+        # "wscode: <student id>" — C949 worksheet code for the CI guide's
+        # "Build a targeted worksheet" page (attempt, coaching topics, missed
+        # pre-A questions; no student details), copied to the clipboard.
+        if q.lower().startswith("wscode"):
+            rest = q.split(":", 1)[1] if ":" in q else q[6:]
+            self.app._worksheet_code(rest.strip())
+            return "break"
         if q.lower().startswith(("l360assessprobe", "1360assessprobe")):
             parts = q.split(":", 1)[1].split() if ":" in q else []
             self.app._l360_assess_probe((parts[0] if parts else "C949").upper())
@@ -14854,6 +14861,44 @@ class App:
             return [], (f"No {crs} students with a PIDM in the roster "
                         "capture — re-scan the Any Course view for it first.")
         return tg, f"{crs} CPT scrape (roster): {len(tg)} student(s)."
+
+    def _worksheet_code(self, sid: str) -> None:
+        """`wscode:` — run D:/C949's build_targeted_practice.py --code (it reads
+        history.db read-only; env C949_DIR moves it) in the background and
+        copy the code it prints. The code carries no student details."""
+        import subprocess
+        sid = sid.strip()
+        if not sid.isdigit():
+            self._append_log("wscode: give a student ID, e.g. wscode: 012345678",
+                             error=True)
+            return
+        script = (Path(os.environ.get("C949_DIR", r"D:\C949")) / "data_analysis"
+                  / "scripts" / "build_targeted_practice.py")
+
+        def work():
+            try:
+                r = subprocess.run(
+                    [sys.executable, str(script), sid, "--code"],
+                    capture_output=True, text=True, timeout=120,
+                    cwd=str(script.parent.parent),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                lines = r.stdout.strip().splitlines()
+                code, err = (lines[-1] if lines else ""), r.stderr.strip()
+            except Exception as e:
+                code, err = "", str(e)
+
+            def done():
+                if code.startswith("C949-"):
+                    self.root.clipboard_clear()
+                    self.root.clipboard_append(code)
+                    self._append_log(f"Worksheet code for {sid} (copied): {code}",
+                                     success=True)
+                else:
+                    self._append_log("wscode: " + (err.splitlines()[-1] if err
+                                     else "no code produced"), error=True)
+            self.root.after(0, done)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _start_cpt_scrape(self, course: str, dry: bool = False,
                           everyone: bool = False, labeled: bool = False,
