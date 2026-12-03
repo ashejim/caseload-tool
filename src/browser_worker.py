@@ -160,6 +160,11 @@ class BrowserWorker:
         # ticks ~1 s while enabled and hands pages the latest snapshot.
         self._overlay_on = False
         self._overlay_snap = None          # l360_overlay.build_snapshot dict
+        # The snapshot as a JSON string, built once per version — passing the
+        # big dict to page.evaluate made Playwright serialize it item by item
+        # in pure Python (minutes of CPU, GIL held → the UI froze).
+        self._overlay_json = None          # (version, json str)
+        self._overlay_push_log: dict = {}   # id(page) -> (version, time, ok)
         self._overlay_ctx_id = None        # ctx the init script is installed in
         self.on_overlay_actions = None     # app callback(list) for panel edits
         # `textapi:` capture: a persistent request/response recorder attached to
@@ -490,8 +495,20 @@ class BrowserWorker:
                 if ver == -2:                # opened before the script existed
                     pg.evaluate("() => {" + OVERLAY_JS + "}")
                     ver = -1
-                if snap and ver != snap.get("v"):
-                    pg.evaluate("d => window.__cnOverlay.setData(d)", snap)
+                if snap and ver != snap.get("v") and self._overlay_may_push(
+                        pg, snap.get("v")):
+                    ok = False
+                    try:
+                        pg.evaluate("s => window.__cnOverlay.setData(JSON.parse(s))",
+                                    self._overlay_snapshot_json(snap))
+                        ok = True
+                    finally:
+                        # Remember the attempt: the same version isn't re-sent
+                        # to this page on every tick (a failing push, or a
+                        # page that keeps resetting, used to re-send it each
+                        # second — minutes of CPU, the UI starved).
+                        self._overlay_push_log[id(pg)] = (snap.get("v"),
+                                                          time.time(), ok)
                 # Edits made in the panel (e.g. pronouns) → the app.
                 acts = pg.evaluate(
                     "() => window.__cnOverlay && window.__cnOverlay.takeOutbox"
@@ -500,6 +517,26 @@ class BrowserWorker:
                     self.on_overlay_actions(list(acts))
             except Exception:
                 continue
+
+    def _overlay_snapshot_json(self, snap: dict) -> str:
+        """The snapshot as one JSON string (cached per version). json.dumps is
+        C-speed; non-JSON values fall back to str()."""
+        import json as _json
+        v = snap.get("v")
+        if not self._overlay_json or self._overlay_json[0] != v:
+            self._overlay_json = (v, _json.dumps(snap, separators=(",", ":"),
+                                                 default=str))
+        return self._overlay_json[1]
+
+    def _overlay_may_push(self, pg, version, *, after_ok: float = 30.0,
+                          after_fail: float = 60.0) -> bool:
+        """False while this same snapshot version was pushed to this page
+        recently: within ``after_ok`` s of a successful push (the page reset
+        its copy) or ``after_fail`` s of a failed one."""
+        f = self._overlay_push_log.get(id(pg))
+        if not f or f[0] != version:
+            return True
+        return time.time() - f[1] >= (after_ok if f[2] else after_fail)
 
     def _overlay_clear(self, ctx) -> None:
         for pg in self._overlay_pages(ctx):
