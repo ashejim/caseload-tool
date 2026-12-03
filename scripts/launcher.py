@@ -14893,6 +14893,11 @@ class App:
                     self.root.clipboard_append(code)
                     self._append_log(f"Worksheet code for {sid} (copied): {code}",
                                      success=True)
+                    # e.g. "note: pre-A sitting #4 had no misses; ..."
+                    for line in err.splitlines():
+                        if line.startswith("note:"):
+                            self._append_log(f"wscode {line}",
+                                             error="RED FLAG" in line)
                 else:
                     self._append_log("wscode: " + (err.splitlines()[-1] if err
                                      else "no code produced"), error=True)
