@@ -96,6 +96,48 @@ def test_review_notes_fetches_l360_only_when_still_cut_off():
         launcher.history.l360_wgu_id = real
 
 
+def test_review_notes_falls_back_to_learner360_when_salesforce_has_none():
+    from scripts import launcher
+    from src import browser_worker as bwm
+    shown, calls = {}, []
+    app = object.__new__(launcher.App)
+    app._append_log = lambda *a, **k: None
+    app.root = types.SimpleNamespace(after=lambda ms, fn: fn())
+
+    def submit(targets, cb, surface=True, background=True):
+        calls.append((targets, background))
+        cb({"by_student": {"12420440": [
+            {"created_at": "2026-11-01T10:00:00", "author": "A CI", "type": "Call",
+             "subject": "s1", "body": "older"},
+            {"created_at": "2026-11-20T10:00:00", "author": "A CI", "type": "Email",
+             "subject": "s2", "body": "newer"}]}})
+    app.worker = types.SimpleNamespace(
+        ready_event=types.SimpleNamespace(is_set=lambda: True),
+        submit_l360_notes_fetch=submit)
+    panel = types.SimpleNamespace(
+        _qv_row={"StudentID": "012420440"},
+        show_notes=lambda label, notes: shown.update(label=label, notes=notes),
+        _hide_load_all_btn=lambda: None)
+    real = (launcher.history.l360_wgu_id, launcher.history.persist_l360_notes)
+    launcher.history.l360_wgu_id = lambda sid: "uuid-9"
+    launcher.history.persist_l360_notes = lambda *a, **k: {}
+    try:
+        launcher.App._notes_from_l360(app, "Ann A", "003X", "Ann A", panel)
+    finally:
+        launcher.history.l360_wgu_id, launcher.history.persist_l360_notes = real
+    assert calls == [([("uuid-9", "12420440")], False)]      # user-priority pull
+    assert shown["label"] == "Ann A · from Learner360"
+    assert [n["text"] for n in shown["notes"]] == ["newer", "older"]
+    # A Learner360 pull the user waits on is not a background job.
+    q = bwm._PriorityCmdQueue()
+    q.put(("REFRESH_ROSTER", []))
+    q.put(("L360_NOTES", [], None, False, False))
+    q.put(("L360_NOTES", [], None, False, True))
+    assert [(x[0], x[-1] if x[0] == "L360_NOTES" else None)
+            for x in (q.get_nowait() for _ in range(3))] == [
+        ("L360_NOTES", False), ("REFRESH_ROSTER", None), ("L360_NOTES", True)]
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

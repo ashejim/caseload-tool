@@ -76,6 +76,11 @@ class _PriorityCmdQueue(queue.Queue):
     def _put(self, item):
         import heapq
         prio = 1 if _cmd_name(item) in BACKGROUND_CMDS else 0
+        # A Learner360 notes pull the user is WAITING on (background=False,
+        # e.g. Review notes' fallback) isn't a background job.
+        if (_cmd_name(item) == "L360_NOTES" and len(item) > 4
+                and not item[4]):
+            prio = 0
         heapq.heappush(self.queue, (prio, next(self._seq), item))
         if self.on_put is not None:
             try:
@@ -743,7 +748,10 @@ class BrowserWorker:
     def _on_cmd_put(self, item) -> None:
         """A user command arriving while a BACKGROUND job runs: ask that job to
         stop at its next safe point so the user isn't left waiting behind it."""
-        if item is self.SHUTDOWN or _cmd_name(item) in BACKGROUND_CMDS:
+        if item is self.SHUTDOWN or (
+                _cmd_name(item) in BACKGROUND_CMDS
+                and not (_cmd_name(item) == "L360_NOTES" and len(item) > 4
+                         and not item[4])):
             return
         cur = getattr(self, "_current_cmd", None)
         if cur and cur[0] in BACKGROUND_CMDS:

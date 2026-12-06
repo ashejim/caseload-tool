@@ -28908,6 +28908,60 @@ class App:
                 pass
         self.worker.submit_fetch_my_notes(query, on_fast)
 
+    def _notes_from_l360(self, query: str, cid: str, label: str, panel) -> None:
+        """Review notes found nothing in Salesforce (or failed): for a student
+        with a Learner360 id (e.g. a course-cohort / off-caseload student),
+        pull their full note history from Learner360 instead — read-only —
+        show it marked 'from Learner360' and store it (history.notes)."""
+        qv = getattr(panel, "_qv_row", None) or {}
+        sid = (str(query).strip() if str(query or "").strip().isdigit() else
+               str(qv.get("StudentID") or qv.get("Student ID") or "").strip())
+        if not sid or not self.worker.ready_event.is_set():
+            return
+        try:
+            w = history.l360_wgu_id(sid)
+        except Exception:
+            w = ""
+        if not w:
+            return
+        key = sid.lstrip("0")
+        self._append_log(f"  ↳ trying Learner360 for {label}'s notes…")
+
+        def on_done(res):
+            got = ((res or {}).get("by_student") or {}).get(key) or []
+            notes = [{"type": n.get("type") or "", "subject": n.get("subject") or "",
+                      "course": n.get("course") or "",
+                      "date": n.get("created_at") or "",
+                      "author": n.get("author") or "", "text": n.get("body") or "",
+                      "url": "", "full_text": True} for n in got]
+            notes.sort(key=lambda n: n["date"], reverse=True)
+            if got:
+                try:
+                    history.persist_l360_notes(
+                        {key: got}, contact_ids={key: cid} if cid else None,
+                        mark_done=False)
+                except Exception:
+                    pass
+
+            def ui():
+                if notes:
+                    panel.show_notes(f"{label} · from Learner360", notes)
+                    panel._hide_load_all_btn()
+                    self._append_log(f"Notes for {label}: {len(notes)} loaded "
+                                     "from Learner360.")
+                else:
+                    err = (res or {}).get("error")
+                    self._append_log(
+                        f"  ↳ Learner360 has no notes for {label} either"
+                        + (f" ({err})" if err else "") + ".")
+            try:
+                self.root.after(0, ui)
+            except Exception:
+                pass
+
+        self.worker.submit_l360_notes_fetch([(w, key)], on_done, surface=False,
+                                            background=False)
+
     def _fill_full_notes(self, notes: list, sid: str, cid: str) -> int:
         """Swap cut-off note previews for stored full text (history.notes —
         Learner360 copies). → how many were filled."""
@@ -29017,11 +29071,13 @@ class App:
                                 f"(tab={t.get('tab')}, cells={t.get('all_cells')}, "
                                 f"load={t.get('notes_load_ms')}ms, "
                                 f"url={t.get('url')}).")
+                            self._notes_from_l360(query, cid, label, panel)
                     else:
                         msg = (res or {}).get("error") or "no notes"
                         panel.show_notes_error(label, msg)
                         self._append_log(
                             f"Notes for {label} failed: {msg}", error=True)
+                        self._notes_from_l360(query, cid, label, panel)
                 except Exception as e:
                     self._append_log(f"Notes render error: {e}", error=True)
             try:
