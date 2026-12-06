@@ -6509,6 +6509,28 @@ class CaseloadPanel:
             self._notes_open.add(idx)
         self._render_notes()
 
+    def _note_author_label(self, nt: dict) -> str:
+        """Who wrote a note, for the Review-notes list: the shown name
+        (Salesforce cell text / Learner360 author), else 'You' when the stored
+        author is your own Salesforce user id; a bare '/005…' id is hidden."""
+        name = str(nt.get("author_name") or "").strip()
+        raw = str(nt.get("author") or "").strip()
+        if name and not name.lstrip("/").startswith("005"):
+            return name
+        if raw and not raw.lstrip("/").startswith("005"):
+            return raw                         # already a name (Learner360)
+        if raw:
+            try:
+                me = getattr(self, "_my_sf_id15", None)
+                if me is None:
+                    me = self._my_sf_id15 = (
+                        history.my_note_author_keys().get("sf_id15") or "")
+                if me and raw.lstrip("/")[:15] == me:
+                    return "You"
+            except Exception:
+                pass
+        return ""
+
     def _render_notes(self) -> None:
         """Render every note into the single tk.Text. Each note is a clickable
         header (▸/▾) over a meta line and either a one-line preview (collapsed)
@@ -6526,7 +6548,7 @@ class CaseloadPanel:
             date = fmt_note_date(nt.get("date", ""))
             ntype = (nt.get("type") or "").strip()
             subject = (nt.get("subject") or "").strip()
-            author = (nt.get("author") or "").strip()
+            author = self._note_author_label(nt)
             url = (nt.get("url") or "").strip()
             body = note_html_to_text(nt.get("text") or "")
             head = subject or ntype or "(note)"

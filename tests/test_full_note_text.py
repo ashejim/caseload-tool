@@ -138,6 +138,17 @@ def test_review_notes_falls_back_to_learner360_when_salesforce_has_none():
         ("L360_NOTES", False), ("REFRESH_ROSTER", None), ("L360_NOTES", True)]
 
 
+def test_note_author_label():
+    from scripts import launcher
+    p = object.__new__(launcher.CaseloadPanel)
+    p._my_sf_id15 = "005ABCDEFGHIJKL"
+    lab = launcher.CaseloadPanel._note_author_label
+    assert lab(p, {"author": "/005ZZZZZZZZZZZZ", "author_name": "Pat Mentor"}) == "Pat Mentor"
+    assert lab(p, {"author": "Lee Instructor"}) == "Lee Instructor"      # Learner360
+    assert lab(p, {"author": "/005ABCDEFGHIJKLxyz"}) == "You"
+    assert lab(p, {"author": "/005OTHERPERSON1"}) == ""                   # bare id hidden
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

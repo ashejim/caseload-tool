@@ -6320,6 +6320,13 @@ class BrowserWorker:
               if (!td) return "";
               return norm(td.getAttribute("data-cell-value") || td.textContent);
             };
+            // The cell's VISIBLE text (a lookup cell's stored value is the
+            // record id, e.g. the author's '/005…' user id; its text is the
+            // person's name).
+            const shown = (key) => {
+              const td = row.querySelector('td[data-col-key-value*="' + key + '"]');
+              return td ? norm(td.innerText || td.textContent) : "";
+            };
             // The Record ID column renders an anchor to the note record,
             // where the full Text lives. Grab its href.
             let url = "";
@@ -6331,6 +6338,7 @@ class BrowserWorker:
               subject: pick("Name-", true),
               text: pick("ShortText__c", false),
               author: pick("Author__c", false),
+              author_name: shown("Author__c"),
               date: pick("WGUCreationDateTime__c", false),
               url: url,
             };
