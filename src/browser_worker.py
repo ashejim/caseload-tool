@@ -43,6 +43,51 @@ from src.student_lookup import (
 )
 
 
+# Background jobs the app queues by itself (imports, scans, refreshes). The
+# worker runs ANYTHING ELSE — what the user is doing: a fire, a sign-in check,
+# opening a record — before these, and a user command arriving while one of
+# these runs asks it to stop at its next safe point.
+BACKGROUND_CMDS = frozenset({
+    "APPROVAL_CHECK", "COURSE_ASSESS", "CPT", "DOWNLOAD_OUTCOMES_ARCHIVE",
+    "EXPORT_SEGMENTS", "L360_ACTIVITY", "L360_COHORT", "L360_DISCOVER",
+    "L360_MOMI", "L360_MOMI_STEP", "L360_NOTES", "L360_OPEN", "L360_PLAN",
+    "L360_ROSTER", "REFRESH_ROSTER", "SCRAPE_ALL_TASK_STATUS",
+})
+
+
+def _cmd_name(item) -> str:
+    return item[0] if isinstance(item, tuple) and item else ""
+
+
+class _PriorityCmdQueue(queue.Queue):
+    """The worker's command queue: FIFO within a priority, user commands
+    (priority 0) before background jobs (priority 1). ``on_put`` is called
+    with each new item (under the queue lock — keep it cheap)."""
+
+    def _init(self, maxsize):
+        import itertools
+        self.queue = []
+        self._seq = itertools.count()
+        self.on_put = None
+
+    def _qsize(self):
+        return len(self.queue)
+
+    def _put(self, item):
+        import heapq
+        prio = 1 if _cmd_name(item) in BACKGROUND_CMDS else 0
+        heapq.heappush(self.queue, (prio, next(self._seq), item))
+        if self.on_put is not None:
+            try:
+                self.on_put(item)
+            except Exception:
+                pass
+
+    def _get(self):
+        import heapq
+        return heapq.heappop(self.queue)[2]
+
+
 class BrowserWorker:
     SHUTDOWN = object()
 
@@ -58,7 +103,8 @@ class BrowserWorker:
         on_note_filed: Callable[[NoteLogEntry], None],
         on_multiple_matches: Callable[[str, list[str]], None],
     ):
-        self.q: queue.Queue = queue.Queue()
+        self.q: queue.Queue = _PriorityCmdQueue()
+        self.q.on_put = self._on_cmd_put
         # Set to make a long browser job (roster scan, …) stop at its next
         # safe point — by Restart browser and STOP. Cleared per command.
         self._interrupt = threading.Event()
@@ -693,6 +739,15 @@ class BrowserWorker:
         self._restart_cb = on_done
         self._interrupt.set()
         self.q.put(("RESTART_BROWSER", on_done))   # wakes an idle worker
+
+    def _on_cmd_put(self, item) -> None:
+        """A user command arriving while a BACKGROUND job runs: ask that job to
+        stop at its next safe point so the user isn't left waiting behind it."""
+        if item is self.SHUTDOWN or _cmd_name(item) in BACKGROUND_CMDS:
+            return
+        cur = getattr(self, "_current_cmd", None)
+        if cur and cur[0] in BACKGROUND_CMDS:
+            self._interrupt.set()
 
     def request_interrupt(self) -> None:
         """Ask the running browser job to stop at its next safe point (STOP)."""
@@ -3634,6 +3689,9 @@ class BrowserWorker:
                     "assessment service", "need_portal": True}
         by, counts = {}, Counter()
         for sid, course, pidm, cv in items:
+            if self._interrupt.is_set():
+                counts["interrupted"] += 1     # user action / STOP: yield
+                break
             a = self._portal_get(ai, ca.assessments_url(pidm, cv))
             if a.get("status") == "no-portal-page":
                 return {"error": "lost the student-portal page",

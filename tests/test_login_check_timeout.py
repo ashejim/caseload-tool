@@ -66,6 +66,41 @@ def test_stop_also_interrupts_the_browser_job():
     assert app._stop_event.is_set() and hits == [1]
 
 
+def test_user_commands_run_before_background_jobs():
+    import queue
+    import threading
+    from src import browser_worker as bwm
+    q = bwm._PriorityCmdQueue()
+    q.put(("REFRESH_ROSTER", []))
+    q.put(("L360_MOMI_STEP", 1))
+    q.put(("MONGOOSE_LOGIN_CHECK", True, None))
+    q.put(("APPROVAL_CHECK", []))
+    q.put(("SEND_TEXT_API", {}))
+    order = [q.get_nowait()[0] for _ in range(5)]
+    assert order == ["MONGOOSE_LOGIN_CHECK", "SEND_TEXT_API",       # user first,
+                     "REFRESH_ROSTER", "L360_MOMI_STEP", "APPROVAL_CHECK"]  # FIFO
+    try:
+        q.get_nowait()
+        assert False
+    except queue.Empty:
+        pass
+    # A user command arriving mid-background-job asks the job to yield.
+    w = object.__new__(bwm.BrowserWorker)
+    w._interrupt = threading.Event()
+    w.q = bwm._PriorityCmdQueue()
+    w.q.on_put = w._on_cmd_put
+    w._current_cmd = ("REFRESH_ROSTER", time.time())
+    w.q.put(("COURSE_ASSESS", "C949", [], None))        # background: no yield
+    assert not w._interrupt.is_set()
+    w.q.put(("MONGOOSE_LOGIN_CHECK", True, None))
+    assert w._interrupt.is_set()
+    # …but not when the running command is itself a user command.
+    w._interrupt.clear()
+    w._current_cmd = ("SEND_TEXT_API", time.time())
+    w.q.put(("SALESFORCE_LOGIN_CHECK", True, None))
+    assert not w._interrupt.is_set()
+
+
 def test_mongoose_check_times_out_with_reason():
     import customtkinter as ctk
     from scripts import launcher
