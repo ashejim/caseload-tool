@@ -1331,6 +1331,15 @@ class NoteEditor:
 # shared content frame by the stacked group tab-strips.
 # ============================================================
 
+class _NoteBodies(dict):
+    """Per-note body overrides ({note index: body}) gathered before a batch,
+    plus ``subjects`` — a Subject a chosen note template prefills."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.subjects: dict = {}
+
+
 class ScenarioEditor:
     def __init__(
         self, parent, scenario: ScenarioConfig,
@@ -19867,7 +19876,7 @@ class App:
         clipboard = ""
         if any(n.append_clipboard for n in scenario.notes):
             clipboard = self._read_clipboard_content()
-        custom_bodies: dict[int, str] = {}
+        custom_bodies = _NoteBodies()   # + .subjects from a chosen template
         for i, n in enumerate(scenario.notes):
             # A bound default template also needs this dialog (its fill form
             # pops here), so include those notes even without edit-at-fire.
@@ -19883,17 +19892,20 @@ class App:
                 default_tmpl = next(
                     (t for t in self.note_templates
                      if t.name == n.note_template), None)
+            subj_out: dict = {}
             edited = prompt_additional_text(
                 self.root, label, prefill,
                 enter_submits=self.settings.enter_submits_note,
                 note_templates=self.note_templates,
                 course=(n.course_code_override or ""),
                 on_manage_templates=self._manage_templates_from_picker,
-                default_template=default_tmpl)
+                default_template=default_tmpl, subject_out=subj_out)
             if edited is None:
                 self._append_log(f"{label}: cancelled; {source} not started.")
                 return None
             custom_bodies[i] = edited
+            if subj_out.get("subject"):
+                custom_bodies.subjects[i] = subj_out["subject"]
         return clipboard, custom_bodies
 
     def _execute_scenario_over_rows(
@@ -19931,6 +19943,15 @@ class App:
                 return {"ok": False, "cancelled": True, "processed": 0,
                         "total": len(confirmed), "skipped": []}
             clipboard, custom_bodies = collected
+        # A note template chosen in the batch body editor can prefill the
+        # note's Subject (for every student in this batch).
+        _subjects = getattr(custom_bodies, "subjects", None) or {}
+        if _subjects:
+            import copy as _copy
+            scenario = _copy.deepcopy(scenario)
+            for i, subj in _subjects.items():
+                if 0 <= i < len(scenario.notes):
+                    scenario.notes[i].subject = subj
 
         total = len(confirmed)
 
@@ -23250,6 +23271,7 @@ class App:
                 "courses": list(t.courses),
                 "interaction_type": t.interaction_type,
                 "note_type": t.note_type,
+                "subject": getattr(t, "subject", "") or "",
                 "fields": [dict(label=f.label, default=f.default, kind=f.kind,
                                 choices=list(f.choices), var=f.var)
                            for f in t.fields],
@@ -23300,6 +23322,8 @@ class App:
                                 if c.strip()]
                 t["interaction_type"] = hdr["itype"].get().strip()
                 t["note_type"] = hdr["ntype"].get().strip()
+                if "subject" in hdr:
+                    t["subject"] = hdr["subject"].get().strip()
             for fd, le, kc, de, ce in field_widgets:
                 fd["label"] = le.get().strip()
                 fd["kind"] = (kc.get().strip() or "text")
@@ -23367,7 +23391,8 @@ class App:
         def new_template():
             sync_from_widgets()
             work.append({"name": "New template", "courses": [],
-                         "interaction_type": "", "note_type": "", "fields": []})
+                         "interaction_type": "", "note_type": "", "subject": "",
+                         "fields": []})
             select_idx(len(work) - 1)
 
         ctk.CTkButton(top, text="+ New", width=80, command=new_template,
@@ -23489,6 +23514,16 @@ class App:
             hdr["ntype"].grid(row=r, column=0, sticky="ew", padx=8, pady=(0, 2))
             hdr["ntype"].set(cur_nt if cur_nt in ntype_choices else "")
             r += 1
+            ctk.CTkLabel(
+                body, text="Note subject to prefill  (optional)",
+                anchor="w").grid(row=r, column=0, sticky="w", padx=8, pady=(6, 0))
+            r += 1
+            hdr["subject"] = ctk.CTkEntry(
+                body, placeholder_text="e.g. C949 readiness check")
+            if t.get("subject"):
+                hdr["subject"].insert(0, t["subject"])
+            hdr["subject"].grid(row=r, column=0, sticky="ew", padx=8, pady=(0, 2))
+            r += 1
             # ---- fields ----
             ctk.CTkLabel(
                 body, text="Fields  (tabbed through at fire time; top = first)",
@@ -23606,7 +23641,8 @@ class App:
                     courses=[c.strip().upper() for c in (t.get("courses") or [])
                              if c.strip()],
                     interaction_type=(t.get("interaction_type") or "").strip(),
-                    note_type=(t.get("note_type") or "").strip()))
+                    note_type=(t.get("note_type") or "").strip(),
+                    subject=(t.get("subject") or "").strip()))
             return out
 
         def is_dirty() -> bool:

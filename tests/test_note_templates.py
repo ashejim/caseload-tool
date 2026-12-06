@@ -200,6 +200,50 @@ def test_md_bold_to_html_wraps_after_escaping():
     assert md_bold_to_html(html.escape("plain")) == "plain"
 
 
+def test_subject_prefill_round_trip():
+    t = NoteTemplate(name="Readiness", fields=[NoteTemplateField(label="Result")],
+                     note_type="Admin Note", subject="C949 readiness check")
+    d = note_template_to_dict(t)
+    assert d["subject"] == "C949 readiness check"
+    assert _note_template_from_dict(d).subject == "C949 readiness check"
+    assert "subject" not in note_template_to_dict(
+        NoteTemplate(name="x", fields=[NoteTemplateField(label="a")]))
+
+
+def test_batch_body_editor_carries_the_template_subject():
+    import types
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+    import _real_db_guard  # noqa: F401
+    from scripts import launcher
+    from src.scenarios import NoteData
+    app = object.__new__(launcher.App)
+    app._append_log = lambda *a, **k: None
+    app.settings = types.SimpleNamespace(enter_submits_note=True)
+    tmpl = NoteTemplate(name="T", fields=[NoteTemplateField(label="a")],
+                        subject="Templated subject")
+    app.note_templates = [tmpl]
+    app._manage_templates_from_picker = None
+    app._read_clipboard_content = lambda: ""
+    app.root = None
+
+    def fake_prompt(root, label, prefill, **k):
+        if k.get("subject_out") is not None:      # the user picked template T
+            k["subject_out"]["subject"] = tmpl.subject
+        return "filled body"
+    real = launcher.prompt_additional_text
+    launcher.prompt_additional_text = fake_prompt
+    try:
+        note = NoteData(interaction_format="Single Interaction",
+                        interaction_type="Admin Note", body="",
+                        subject="old", enter_additional_text=True)
+        sc = types.SimpleNamespace(notes=[note])
+        clip, bodies = launcher.App._collect_note_inputs(app, sc, 3, "batch")
+    finally:
+        launcher.prompt_additional_text = real
+    assert bodies[0] == "filled body"
+    assert bodies.subjects == {0: "Templated subject"}
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

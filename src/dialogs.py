@@ -680,6 +680,9 @@ def prompt_quick_note(parent, *, default_type: str = "Admin Note",
                     and tmpl.note_type in types_for_format(fmt_var.get())):
                 type_var.set(tmpl.note_type)
                 _refresh()
+            if getattr(tmpl, "subject", ""):
+                subject_entry.delete(0, "end")
+                subject_entry.insert(0, tmpl.subject)
 
         ctk.CTkButton(tpl_row, text="Choose template ▾",
                       command=_choose_template, width=170,
@@ -780,7 +783,8 @@ def prompt_additional_text(parent, label: str, prefilled: str,
                            enter_submits: bool = True,
                            note_templates=None, course: str = "",
                            on_manage_templates=None,
-                           default_template=None) -> Optional[str]:
+                           default_template=None,
+                           subject_out: Optional[dict] = None) -> Optional[str]:
     """Blocking modal: multi-line edit of a note body, pre-filled.
     Returns the new body (no strip), or None if cancelled. When
     `enter_submits` (the default), Enter submits and Shift+Enter inserts a
@@ -830,6 +834,8 @@ def prompt_additional_text(parent, label: str, prefilled: str,
             filled = prompt_fill_note_template(dialog, tmpl)
             if filled is None:
                 return
+            if subject_out is not None and getattr(tmpl, "subject", ""):
+                subject_out["subject"] = tmpl.subject
             text_box.delete("1.0", "end")
             text_box.insert("1.0", filled)
             text_box.mark_set("insert", "end-1c")
@@ -1235,6 +1241,9 @@ def prompt_edit_note(parent, label, body_prefill, course_default,
             if tmpl.note_type and tmpl.note_type in type_choices:
                 type_var.set(tmpl.note_type)
                 _sync_activities()
+            if getattr(tmpl, "subject", ""):
+                subject_entry.delete(0, "end")
+                subject_entry.insert(0, tmpl.subject)
 
     if note_templates:
         tmpl_row = ctk.CTkFrame(dialog, fg_color="transparent")

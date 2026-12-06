@@ -624,12 +624,14 @@ class NoteTemplate:
     ``interaction_type`` (a free "what was done / discussed" tag) drive the
     picker's auto-suggest — an empty ``courses`` means the template applies to
     any course. ``note_type`` optionally presets the Salesforce interaction type
-    (the note-form dropdown) when the template is chosen."""
+    (the note-form dropdown) and ``subject`` the note's Subject when the
+    template is chosen."""
     name: str
     fields: list[NoteTemplateField] = field(default_factory=list)
     courses: list[str] = field(default_factory=list)
     interaction_type: str = ""
     note_type: str = ""
+    subject: str = ""
 
 
 def _note_field_from_dict(d) -> Optional[NoteTemplateField]:
@@ -666,6 +668,7 @@ def _note_template_from_dict(d) -> Optional[NoteTemplate]:
                  if str(c).strip()],
         interaction_type=str(d.get("interaction_type", "") or "").strip(),
         note_type=str(d.get("note_type", "") or "").strip(),
+        subject=str(d.get("subject", "") or "").strip(),
     )
 
 
@@ -692,6 +695,8 @@ def note_template_to_dict(t: NoteTemplate) -> dict:
         d["interaction_type"] = t.interaction_type
     if t.note_type:
         d["note_type"] = t.note_type
+    if t.subject:
+        d["subject"] = t.subject
     d["fields"] = [_note_field_to_dict(f) for f in t.fields]
     return d
 
