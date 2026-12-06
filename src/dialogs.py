@@ -30,6 +30,7 @@ from src.scenarios import render_note_template
 from src.ui_common import (
     SECONDARY_BTN_KWARGS, _ADD_BTN_BLUE, _ADD_BTN_BLUE_HOVER,
     _TEMPLATE_INSERT_VARS_STUDENT, _TEMPLATE_INSERT_VARS_PM,
+    _TEMPLATE_INSERT_VARS_ASSESS,
     _TEMPLATE_INSERT_VARS_USER,
     _build_checkbox_images, _configure_email_preview_tags,
     _fit_dialog_to_content, _restore_dialog_geometry, _save_dialog_geometry,
@@ -2776,6 +2777,7 @@ def prompt_html_template_editor(
         "Mentor:",
         _TEMPLATE_INSERT_VARS_PM + _TEMPLATE_INSERT_VARS_USER,
     )
+    _make_row("Assessment:", _TEMPLATE_INSERT_VARS_ASSESS)
     if custom_var_names:
         _make_row(
             "Variables:",

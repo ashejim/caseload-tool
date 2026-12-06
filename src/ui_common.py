@@ -48,6 +48,35 @@ _TEMPLATE_INSERT_VARS_USER = [
     ("Your name", "user_name"),
     ("Your email", "user_email"),
 ]
+# Assessment results (from the imported pre-A / OA data; blank for a student
+# without one — use them in branches/actions where the score exists).
+_TEMPLATE_INSERT_VARS_ASSESS = [
+    ("Pre-A first %", "prea_first_pct"),
+    ("Pre-A latest %", "prea_last_pct"),
+    ("OA last score", "oa_last_score"),
+    ("OA attempts", "oa_attempts"),
+    ("Study focus", "study_focus"),
+]
+# Variables carrying assessment results — the batch-text review warns when a
+# text includes one (texts are less private than email).
+ASSESSMENT_VARS = ("prea_first_pct", "prea_last_pct", "oa_last_score",
+                   "oa_attempts")
+
+
+def assessment_vars(row: dict) -> dict:
+    """{{prea_first_pct}} / {{prea_last_pct}} ('82%'), {{oa_last_score}}
+    ('70%') and {{oa_attempts}} ('2') from a caseload row's assessment
+    columns; '' where the student has none."""
+    def pct(v):
+        s = str(v if v is not None else "").strip()
+        return f"{s}%" if s and s.replace(".", "", 1).isdigit() else ""
+    used = str(row.get("OAUsed", "") if row else "").strip()
+    return {
+        "prea_first_pct": pct((row or {}).get("PreAFirstPct")),
+        "prea_last_pct": pct((row or {}).get("PreALastPct")),
+        "oa_last_score": pct((row or {}).get("OALastScore")),
+        "oa_attempts": used if used.isdigit() else "",
+    }
 
 
 # Per-session memory of each named dialog's last size/position, so reopening a

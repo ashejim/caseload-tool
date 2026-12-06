@@ -50,6 +50,9 @@ from src.ui_common import (
     _TEMPLATE_INSERT_VARS_STUDENT,
     _TEMPLATE_INSERT_VARS_PM,
     _TEMPLATE_INSERT_VARS_USER,
+    _TEMPLATE_INSERT_VARS_ASSESS,
+    ASSESSMENT_VARS,
+    assessment_vars,
     _attach_tooltip,
     _restore_dialog_geometry,
     _save_dialog_geometry,
@@ -1188,7 +1191,8 @@ class NoteEditor:
         slot = 0
         for display, var in (_TEMPLATE_INSERT_VARS_STUDENT
                              + _TEMPLATE_INSERT_VARS_PM
-                             + _TEMPLATE_INSERT_VARS_USER):
+                             + _TEMPLATE_INSERT_VARS_USER
+                             + _TEMPLATE_INSERT_VARS_ASSESS):
             make_btn(display, var, slot)
             slot += 1
         custom = self._get_scenario_vars() if self._get_scenario_vars else []
@@ -2256,7 +2260,8 @@ class ScenarioEditor:
         ctk.CTkLabel(
             frame,
             text="Plain text. Use {{first_name}}, {{preferred_name}}, "
-                 "{{course_code}}… (max 306 chars after variables).",
+                 "{{course_code}}… (max 306 chars after variables). Scores "
+                 "({{prea_first_pct}}…) work too but generally belong in email.",
             font=ctk.CTkFont(size=10), text_color=("gray45", "gray60"),
             wraplength=420, justify="left", anchor="w",
         ).grid(row=1, column=1, sticky="w", padx=8, pady=(0, 4))
@@ -17825,6 +17830,10 @@ class App:
             "course_code": course,
             "pm_name": _capitalize_name((row.get("MentorName") or "").strip()),
             "pm_email": "",
+            # Assessment results + study focus (texts can use them, though
+            # scores generally belong in email — the batch review warns).
+            **assessment_vars(row),
+            "study_focus": (row.get("StudyFocus") or "").strip(),
         }
 
     def _is_text_only(self, scenario: ScenarioConfig) -> bool:
@@ -19601,6 +19610,10 @@ class App:
                 issues.append(f"{tm.over_length(body)} over limit")
             if "{{" in body and "}}" in body:
                 issues.append("unresolved {{variable}} - batch isn't personalized")
+            if any("{{" + v in (body_tmpl or "").replace("{{ ", "{{")
+                   for v in ASSESSMENT_VARS):
+                issues.append("includes an assessment score — texts are less "
+                              "private than email; consider leaving it out")
             review_groups.append({
                 "label": label,
                 "course_code": g["course"], "when_str": when_str, "body": body,
@@ -21777,6 +21790,9 @@ class App:
             # Band pass-rate sentence (src/prep_segments.rate_line) — blank
             # below show_rate_from, after an OA, or for other courses.
             "prea_rate_line": _first("PreARateLine"),
+            # Assessment results: {{prea_first_pct}} / {{prea_last_pct}} /
+            # {{oa_last_score}} ('82%') and {{oa_attempts}} — '' if none.
+            **assessment_vars(row),
             # OA pass email: a persistence line when the pass took 2+ attempts.
             "oa_pass_persistence": (
                 "Passing after more than one attempt takes real persistence — "
