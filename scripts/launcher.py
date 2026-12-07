@@ -6731,7 +6731,9 @@ class CaseloadPanel:
         # "inboxdiscover: stop" saves endpoint SHAPES (no values) to
         # mongoose_inbox_probe.txt — groundwork for an in-app texting inbox.
         if q.lower().startswith("inboxdiscover"):
-            if "stop" in q.lower() or "dump" in q.lower():
+            if "auto" in q.lower():
+                self.app._inbox_discovery_auto()
+            elif "stop" in q.lower() or "dump" in q.lower():
                 self.app._dump_inbox_discovery()
             else:
                 self.app._arm_text_capture(purpose="inbox")
@@ -13733,6 +13735,35 @@ class App:
                 show()
 
         self.worker.submit_arm_text_capture(on_done)
+
+    def _inbox_discovery_auto(self) -> None:
+        """'inboxdiscover: auto' — the app opens each shared inbox in its
+        Mongoose tab while recording (read-only) and saves endpoint shapes."""
+        if not self.worker.ready_event.is_set():
+            self._append_log("Browser not ready yet — wait and try again.")
+            return
+        self._append_log("Inbox discovery (auto): opening each shared inbox in "
+                         "the app's Mongoose tab — read-only, ~10 s per inbox…")
+
+        def on_done(res):
+            def ui():
+                if (res or {}).get("error"):
+                    self._append_log(f"Inbox discovery: {res['error']}", error=True)
+                    return
+                eps = (res or {}).get("endpoints") or []
+                self._append_log(
+                    f"Inbox discovery (auto): {res.get('inboxes', 0)} inbox(es), "
+                    f"{len(eps)} endpoint(s)"
+                    + ("" if res.get("history_replayed") else
+                       " (no student history found to replay)")
+                    + f" → {res.get('path')}")
+                for e in eps[:50]:
+                    self._append_log("  " + e)
+            try:
+                self.root.after(0, ui)
+            except Exception:
+                pass
+        self.worker.submit_inbox_discovery_auto(on_done)
 
     def _dump_inbox_discovery(self) -> None:
         """'inboxdiscover: stop' — save the armed Mongoose capture as endpoint

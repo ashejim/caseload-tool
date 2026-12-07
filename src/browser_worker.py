@@ -93,6 +93,18 @@ class _PriorityCmdQueue(queue.Queue):
         return heapq.heappop(self.queue)[2]
 
 
+class _FakeResp:
+    """Stand-in for a Playwright Response in a replayed (in-page fetch) call
+    — carries the request method; the body is stored on the record."""
+
+    def __init__(self, method: str):
+        import types as _types
+        self.request = _types.SimpleNamespace(method=method)
+
+    def text(self):
+        return ""
+
+
 class BrowserWorker:
     SHUTDOWN = object()
 
@@ -466,6 +478,13 @@ class BrowserWorker:
         """Attach a persistent network recorder to the open Mongoose tab (tool
         AND manual sends) for the text-send API discovery."""
         self.q.put(("ARM_TEXT_CAPTURE", on_done))
+
+    def submit_inbox_discovery_auto(self, on_done: Callable[[dict], None]) -> None:
+        """Automatic inbox discovery (read-only): open each shared inbox in the
+        Mongoose tab while recording, read responses immediately, replay one
+        student's message history, then write SHAPES only (see
+        _inbox_discovery_auto)."""
+        self.q.put(("INBOX_DISCOVER_AUTO", on_done))
 
     def submit_dump_inbox_discovery(self, on_done: Callable[[dict], None]) -> None:
         """Summarize the armed Mongoose capture as endpoint SHAPES only (paths
@@ -1442,6 +1461,15 @@ class BrowserWorker:
             res = {}
             try:
                 res = self._arm_text_capture_persistent(ctx)
+            finally:
+                on_done(res)
+        elif cmd[0] == "INBOX_DISCOVER_AUTO":
+            _, on_done = cmd
+            res = {}
+            try:
+                res = self._inbox_discovery_auto(ctx)
+            except Exception as e:
+                res = {"error": f"inbox discovery crashed: {e}"}
             finally:
                 on_done(res)
         elif cmd[0] == "DUMP_INBOX_DISCOVERY":
@@ -8214,6 +8242,77 @@ class BrowserWorker:
         keys = [k for k, _v in parse_qsl(u.query, keep_blank_values=True)]
         return path + (("?" + "&".join(f"{k}=…" for k in keys)) if keys else "")
 
+    def _inbox_discovery_auto(self, ctx) -> dict:
+        """READ-ONLY discovery of how Mongoose loads inbox threads + messages:
+        record while opening each shared inbox page (catches the websocket from
+        its start), read each response body right away (later they're evicted),
+        replay GET /api/students/{id}/history for one student seen, then write
+        SHAPES only via _dump_inbox_discovery. Never sends, marks or changes."""
+        import json as _json
+        import re as _re
+        page = self._mongoose_page(ctx)
+        if page is None:
+            return {"error": "Mongoose isn't open — click 🐭 Mongoose first."}
+        tok = (self._mongoose_token or {}).get("token")
+        if not tok:
+            return {"error": "No Mongoose sign-in token yet — reload the Mongoose "
+                    "tab (signed in) and retry."}
+        r = self._mongoose_api(page, tok, "GET", "/api/sharedinboxes")
+        try:
+            inboxes = _json.loads(r.get("body") or "[]")
+        except ValueError:
+            inboxes = []
+        if isinstance(inboxes, dict):
+            inboxes = inboxes.get("results") or inboxes.get("items") or []
+        ids = [str(i.get("id")) for i in inboxes
+               if isinstance(i, dict) and i.get("id") is not None][:8]
+        sink: list = []
+        extra: list = []
+        sid = None
+        stop = self._arm_text_send_capture(page, sink)
+
+        def read_new(start):
+            for rec in sink[start:]:
+                if rec.get("_resp") is not None and "_text" not in rec:
+                    try:
+                        rec["_text"] = rec["_resp"].text()
+                    except Exception:
+                        rec["_text"] = None
+        try:
+            for iid in ids or [""]:
+                start = len(sink)
+                url = ("https://sms.mongooseresearch.com/shared/"
+                       f"{iid}/inbox" if iid else page.url)
+                self.on_status(f"  [inbox] opening inbox {iid or '(current)'}…")
+                try:
+                    page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                except Exception:
+                    pass
+                page.wait_for_timeout(7000)
+                read_new(start)
+            # One student's message history (the thread view's data).
+            for rec in sink:
+                m = _re.search(r"/api/students/(\d+)", rec.get("url", ""))
+                if m:
+                    sid = m.group(1)
+                    break
+            if sid:
+                h = self._mongoose_api(page, tok, "GET",
+                                       f"/api/students/{sid}/history?skip=0&take=20")
+                extra.append({"kind": "resp", "status": h.get("status"),
+                              "url": "https://sms-api.mongooseresearch.com"
+                                     f"/api/students/{sid}/history?skip=0&take=20",
+                              "_resp": _FakeResp("GET"), "_text": h.get("body")})
+        finally:
+            try:
+                stop()
+            except Exception:
+                pass
+        res = self._dump_inbox_discovery(sink + extra)
+        res["inboxes"] = len(ids)
+        res["history_replayed"] = bool(sid)
+        return res
+
     def _dump_inbox_discovery(self, sink: list) -> dict:
         """Write the Mongoose API endpoints seen while the user browsed inboxes
         and threads — method, masked path, status, count, JSON SHAPE (field
@@ -8263,7 +8362,10 @@ class BrowserWorker:
             e["n"] += 1
             if e["shape"] is None:
                 try:
-                    e["shape"] = self._json_shape(_json.loads(resp.text()))
+                    body = rec.get("_text")
+                    if body is None:
+                        body = resp.text()
+                    e["shape"] = self._json_shape(_json.loads(body))
                 except Exception:
                     e["shape"] = "(not JSON / unreadable)"
         lines = ["Mongoose API endpoints seen (shapes only — no values):", ""]

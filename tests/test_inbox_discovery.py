@@ -88,6 +88,64 @@ def test_websocket_and_other_hosts_are_summarized_without_values():
     assert "SECRET" not in text and '"studentId": "int"' in text
 
 
+def test_auto_discovery_opens_inboxes_and_replays_history_read_only():
+    from src import browser_worker as bwm
+    BW = bwm.BrowserWorker
+    calls, visited = [], []
+
+    class Resp:
+        def __init__(self, body):
+            self.request = types.SimpleNamespace(method="GET")
+            self._b = body
+
+        def text(self):
+            return self._b
+
+    class Page:
+        url = "https://sms.mongooseresearch.com/legacy-dashboard"
+
+        def goto(self, url, **k):
+            visited.append(url)
+            _SINK.append({"kind": "resp", "status": 200, "url":
+                          "https://sms-api.mongooseresearch.com/api/students/77/",
+                          "_resp": Resp(json.dumps({"id": 77, "firstName": "SECRET"}))})
+
+        def wait_for_timeout(self, ms):
+            pass
+    w = object.__new__(BW)
+    w._mongoose_page = lambda ctx: Page()
+    w._mongoose_token = {"token": "t"}
+    w.on_status = lambda m: None
+
+    def api(page, tok, method, ep, body=None):
+        calls.append((method, ep))
+        if ep == "/api/sharedinboxes":
+            return {"status": 200, "body": json.dumps([{"id": 6903}, {"id": 6905}])}
+        return {"status": 200, "body": json.dumps(
+            {"results": [{"body": "SECRET text", "direction": "in"}], "total": 1})}
+    w._mongoose_api = api
+
+    # The recorder: the page's captured responses land in the worker's sink.
+    w._arm_text_send_capture = lambda page, sink: (
+        globals().__setitem__("_SINK", sink) or (lambda: None))
+    d = Path(tempfile.mkdtemp())
+    import src.config as cfg
+    real = cfg.USER_CONFIG_DIR
+    cfg.USER_CONFIG_DIR = d
+    try:
+        res = w._inbox_discovery_auto(None)
+    finally:
+        cfg.USER_CONFIG_DIR = real
+    assert visited == ["https://sms.mongooseresearch.com/shared/6903/inbox",
+                       "https://sms.mongooseresearch.com/shared/6905/inbox"]
+    assert ("GET", "/api/students/77/history?skip=0&take=20") in calls
+    assert all(m == "GET" for m, _ in calls)                 # read-only
+    assert res["inboxes"] == 2 and res["history_replayed"]
+    text = (d / "mongoose_inbox_probe.txt").read_text(encoding="utf-8")
+    assert "/api/students/{id}/history" in text and "SECRET" not in text
+    assert '"direction": "str"' in text
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
