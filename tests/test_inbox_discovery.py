@@ -119,8 +119,11 @@ def test_auto_discovery_opens_inboxes_and_replays_history_read_only():
 
     def api(page, tok, method, ep, body=None):
         calls.append((method, ep))
+        if ep == "/api/sharedinboxes":                 # ids nested anywhere
+            return {"status": 200, "body": json.dumps(
+                {"inboxes": [{"id": 6903, "name": "SECRET C769"}, {"id": 6905}]})}
         if ep == "/api/groupaccounts":
-            return {"status": 200, "body": json.dumps([{"id": 6903}, {"id": 6905}])}
+            return {"status": 200, "body": json.dumps([{"id": 3088}])}
         return {"status": 200, "body": json.dumps(
             {"results": [{"body": "SECRET text", "direction": "in"}], "total": 1})}
     w._mongoose_api = api
@@ -143,6 +146,7 @@ def test_auto_discovery_opens_inboxes_and_replays_history_read_only():
     assert res["inboxes"] == 2 and res["history_replayed"]
     text = (d / "mongoose_inbox_probe.txt").read_text(encoding="utf-8")
     assert "/api/students/{id}/history" in text and "SECRET" not in text
+    assert "GET /api/sharedinboxes" in text and '"name": "str"' in text
     assert '"direction": "str"' in text
 
 

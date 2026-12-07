@@ -8257,21 +8257,32 @@ class BrowserWorker:
         if not tok:
             return {"error": "No Mongoose sign-in token yet — reload the Mongoose "
                     "tab (signed in) and retry."}
-        # The inboxes (/shared/<group account id>/inbox) of the CURRENT
-        # department — group accounts are department-scoped.
-        ids = []
-        for ep in ("/api/groupaccounts", "/api/sharedinboxes"):
+        # Inbox page ids (/shared/<id>/inbox — e.g. C769 = 6903) come from
+        # /api/sharedinboxes; its exact layout is unknown, so collect 'id's
+        # from any list of dicts inside it. Both responses' SHAPES are saved
+        # too (extra records), so a miss is diagnosable.
+        def _dict_ids(v, out):
+            if isinstance(v, list):
+                for x in v:
+                    if isinstance(x, dict) and x.get("id") is not None:
+                        out.append(str(x["id"]))
+                    _dict_ids(x, out)
+            elif isinstance(v, dict):
+                for x in v.values():
+                    _dict_ids(x, out)
+        api_extra: list = []
+        ids: list = []
+        for ep in ("/api/sharedinboxes", "/api/groupaccounts"):
             r = self._mongoose_api(page, tok, "GET", ep)
-            try:
-                got = _json.loads(r.get("body") or "[]")
-            except ValueError:
-                got = []
-            if isinstance(got, dict):
-                got = got.get("results") or got.get("items") or []
-            ids = [str(i.get("id")) for i in got
-                   if isinstance(i, dict) and i.get("id") is not None][:8]
-            if ids:
-                break
+            api_extra.append({"kind": "resp", "status": r.get("status"),
+                              "url": "https://sms-api.mongooseresearch.com" + ep,
+                              "_resp": _FakeResp("GET"), "_text": r.get("body")})
+            if not ids:
+                try:
+                    _dict_ids(_json.loads(r.get("body") or "[]"), ids)
+                except ValueError:
+                    pass
+                ids = list(dict.fromkeys(ids))[:8]
         sink: list = []
         extra: list = []
         sid = None
@@ -8294,7 +8305,7 @@ class BrowserWorker:
                     page.goto(url, wait_until="domcontentloaded", timeout=30000)
                 except Exception:
                     pass
-                page.wait_for_timeout(7000)
+                page.wait_for_timeout(12000)
                 read_new(start)
             # One student's message history (the thread view's data).
             for rec in sink:
@@ -8303,16 +8314,24 @@ class BrowserWorker:
                     sid = m.group(1)
                     break
             if not sid:
-                sr = self._mongoose_api(page, tok, "POST", "/api/students/search",
-                                        {"includeOptOut": True, "searchText": "a"})
-                try:
-                    arr = _json.loads(sr.get("body") or "[]")
-                except ValueError:
-                    arr = []
-                if isinstance(arr, dict):
-                    arr = arr.get("results") or []
-                sid = next((str(c.get("id")) for c in arr
-                            if isinstance(c, dict) and c.get("id")), None)
+                for term in ("a", "e", "1"):
+                    sr = self._mongoose_api(
+                        page, tok, "POST", "/api/students/search",
+                        {"includeOptOut": True, "searchText": term})
+                    if term == "a":
+                        api_extra.append({
+                            "kind": "resp", "status": sr.get("status"),
+                            "url": "https://sms-api.mongooseresearch.com"
+                                   "/api/students/search",
+                            "_resp": _FakeResp("POST"), "_text": sr.get("body")})
+                    found: list = []
+                    try:
+                        _dict_ids(_json.loads(sr.get("body") or "[]"), found)
+                    except ValueError:
+                        pass
+                    if found:
+                        sid = found[0]
+                        break
             if sid:
                 h = self._mongoose_api(page, tok, "GET",
                                        f"/api/students/{sid}/history?skip=0&take=20")
@@ -8325,7 +8344,7 @@ class BrowserWorker:
                 stop()
             except Exception:
                 pass
-        res = self._dump_inbox_discovery(sink + extra)
+        res = self._dump_inbox_discovery(api_extra + sink + extra)
         res["inboxes"] = len(ids)
         res["history_replayed"] = bool(sid)
         return res
