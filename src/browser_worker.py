@@ -479,6 +479,13 @@ class BrowserWorker:
         AND manual sends) for the text-send API discovery."""
         self.q.put(("ARM_TEXT_CAPTURE", on_done))
 
+    def submit_mongoose_thread(self, term: str, course: str,
+                               on_done: Callable[[dict], None],
+                               take: int = 50) -> None:
+        """READ-ONLY: one student's Mongoose text thread (see
+        _mongoose_thread). ``term`` = SF Contact id or mobile."""
+        self.q.put(("MONGOOSE_THREAD", term, course, take, on_done))
+
     def submit_inbox_discovery_auto(self, on_done: Callable[[dict], None],
                                     contact_ids: Optional[list] = None) -> None:
         """Automatic inbox discovery (read-only): open each shared inbox in the
@@ -1462,6 +1469,15 @@ class BrowserWorker:
             res = {}
             try:
                 res = self._arm_text_capture_persistent(ctx)
+            finally:
+                on_done(res)
+        elif cmd[0] == "MONGOOSE_THREAD":
+            _, term, course, take, on_done = cmd
+            res = {}
+            try:
+                res = self._mongoose_thread(ctx, term, course, take)
+            except Exception as e:
+                res = {"error": f"couldn't read the text thread: {e}"}
             finally:
                 on_done(res)
         elif cmd[0] == "INBOX_DISCOVER_AUTO":
@@ -8242,6 +8258,117 @@ class BrowserWorker:
                        "/{id}", u.path)
         keys = [k for k, _v in parse_qsl(u.query, keep_blank_values=True)]
         return path + (("?" + "&".join(f"{k}=…" for k in keys)) if keys else "")
+
+    def _mongoose_find_student(self, page, tok, term: str) -> Optional[dict]:
+        """The Mongoose student record matching ``term`` (SF Contact id —
+        Mongoose's campusStudentId — or a mobile) in the CURRENT department,
+        via /api/students/search; None if not found."""
+        import json as _json
+        try:
+            arr = _json.loads((self._mongoose_api(
+                page, tok, "POST", "/api/students/search",
+                {"includeOptOut": True, "searchText": term})).get("body") or "[]")
+        except Exception:
+            arr = []
+        if isinstance(arr, dict):
+            arr = arr.get("results") or []
+        digits = "".join(ch for ch in str(term) if ch.isdigit())
+        tu = str(term).strip().upper()
+        for c in arr if isinstance(arr, list) else []:
+            if not isinstance(c, dict):
+                continue
+            if str(c.get("campusStudentId", "")).strip().upper() == tu:
+                return c
+            if len(digits) >= 10:
+                for k in ("mobileNumber", "formattedMobile"):
+                    if "".join(ch for ch in str(c.get(k) or "")
+                               if ch.isdigit()).endswith(digits[-10:]):
+                        return c
+        return None
+
+    def _mongoose_switch_department(self, page, tok, course: str) -> Optional[str]:
+        """Switch the API session to ``course``'s Mongoose department (the
+        department code is the course code) and return the department-scoped
+        token it re-issues; None if there's no such department / no token.
+        The Mongoose tab's own screen isn't touched."""
+        import json as _json
+        try:
+            depts = (_json.loads((self._mongoose_api(page, tok, "GET", "/api/profile")
+                                  ).get("body") or "{}").get("departments")) or []
+        except Exception:
+            depts = []
+        dept_id = next((d.get("id") for d in depts
+                        if str(d.get("code", "")).strip().upper()
+                        == str(course or "").strip().upper()), None)
+        if dept_id is None:
+            return None
+        cd = self._mongoose_api(page, tok, "POST", "/api/profile/changeDepartment",
+                                {"departmentId": dept_id})
+        m = re.search(r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{6,}",
+                      cd.get("body") or "")
+        if not m:
+            return None
+        self._mongoose_token = {"token": m.group(0), "ts": time.time()}
+        return m.group(0)
+
+    def _mongoose_thread(self, ctx, term: str, course: str = "",
+                         take: int = 50) -> dict:
+        """READ-ONLY: a student's text thread from Mongoose — find them by SF
+        Contact id / mobile (switching to their course's department through
+        the API when they aren't in the current one), then GET
+        /api/students/{id}/history. Returns {ok, student: {id, name,
+        opted_out}, messages: [{when, direction, staff, inbox, text, status,
+        error}] oldest→newest, total} or {error}."""
+        import json as _json
+        page = self._mongoose_page(ctx)
+        if page is None:
+            return {"error": "Mongoose isn't open — click 🐭 Mongoose first."}
+        tok = (self._mongoose_token or {}).get("token")
+        if not tok:
+            return {"error": "Mongoose isn't signed in yet — click 🐭 Mongoose."}
+        term = str(term or "").strip()
+        if not term:
+            return {"error": "no Contact id or mobile for this student."}
+        stu = self._mongoose_find_student(page, tok, term)
+        if stu is None and course:
+            new_tok = self._mongoose_switch_department(page, tok, course)
+            if new_tok:
+                tok = new_tok
+                stu = self._mongoose_find_student(page, tok, term)
+        if stu is None or not stu.get("id"):
+            return {"error": "this student isn't a Mongoose contact"
+                    + (f" in {course}" if course else "") + "."}
+        h = self._mongoose_api(page, tok, "GET",
+                               f"/api/students/{stu['id']}/history?skip=0&take={int(take)}")
+        if h.get("status") != 200:
+            return {"error": f"Mongoose returned {h.get('status')} for the thread."}
+        try:
+            data = _json.loads(h.get("body") or "{}")
+        except ValueError:
+            return {"error": "Mongoose's thread reply wasn't readable."}
+        msgs = []
+        for m in data.get("results") or []:
+            if not isinstance(m, dict):
+                continue
+            text = str(m.get("message") or "").strip()
+            if not text and not m.get("media"):
+                continue
+            msgs.append({
+                "when": str(m.get("timestamp") or ""),
+                "direction": str(m.get("direction") or "").lower(),
+                "staff": str(m.get("staffName") or "").strip(),
+                "inbox": str(m.get("inboxName") or "").strip(),
+                "text": text or "(media)",
+                "status": str(m.get("status") or "").strip(),
+                "error": str(m.get("error") or "").strip(),
+                "cancelled": str(m.get("cancelled") or "").strip(),
+            })
+        msgs.sort(key=lambda x: x["when"])
+        name = " ".join(x for x in (stu.get("firstName"), stu.get("lastName")) if x)
+        return {"ok": True, "messages": msgs,
+                "total": (data.get("meta") or {}).get("total", len(msgs)),
+                "student": {"id": stu.get("id"), "name": name,
+                            "opted_out": bool(stu.get("optedOut"))}}
 
     def _inbox_discovery_auto(self, ctx, contact_ids=None) -> dict:
         """READ-ONLY discovery of how Mongoose loads inbox threads + messages:

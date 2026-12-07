@@ -4144,11 +4144,18 @@ class CaseloadPanel:
             command=self._review_focused, **SECONDARY_BTN_KWARGS,
         )
         self.review_btn.grid(row=0, column=3, padx=(6, 0))
+        # The student's Mongoose text thread, shown in the notes area, with a
+        # Reply link (no need to open Mongoose).
+        self.texts_btn = ctk.CTkButton(
+            hdr, text="💬 Texts", width=80,
+            command=self._review_texts, **SECONDARY_BTN_KWARGS,
+        )
+        self.texts_btn.grid(row=0, column=4, padx=(6, 0))
         self.qv_fields_btn = ctk.CTkButton(
             hdr, text="⚙", width=30,
             command=self._open_quickview_dialog, **SECONDARY_BTN_KWARGS,
         )
-        self.qv_fields_btn.grid(row=0, column=4, padx=(6, 0))
+        self.qv_fields_btn.grid(row=0, column=5, padx=(6, 0))
 
         # The info/notes body is (re)built per width mode by
         # _build_detail_body — wide pins the info on the left with a separate
@@ -6311,6 +6318,81 @@ class CaseloadPanel:
         query, label = self._query_label_for_iid(iid)
         if query:
             self.review_notes(query, label)
+
+    def _review_texts(self) -> None:
+        """💬 Texts: load the selected student's Mongoose text thread into the
+        notes area."""
+        row = getattr(self, "_qv_row", None) or self._row_by_iid.get(
+            self.tree.focus())
+        if not row:
+            self.app._append_log("Texts: select a student in the viewer first.")
+            return
+        self.app._load_texts(row, self)
+
+    def show_texts_loading(self, label: str) -> None:
+        self._last_notes = None
+        self.notes_title.configure(text="Texts")
+        self._set_notes_plain(f"Loading texts with {label} from Mongoose…", "hint")
+        self._scroll_to_notes()
+
+    def show_texts(self, label: str, res: dict, row: dict) -> None:
+        """Render a Mongoose text thread (oldest → newest, like a chat) in the
+        notes area: who sent each message (the student, or which staff
+        member), when, delivery problems — plus Reply / Refresh links."""
+        self._last_notes = None
+        msgs = list((res or {}).get("messages") or [])
+        total = (res or {}).get("total") or len(msgs)
+        stu = (res or {}).get("student") or {}
+        title = f"Texts with {label} ({len(msgs)}"
+        title += f" of {total})" if total and total > len(msgs) else ")"
+        self.notes_title.configure(text=title)
+        txt = self._ensure_notes_text()
+        txt.configure(state="normal")
+        txt.delete("1.0", "end")
+        for t in txt.tag_names():
+            if t.startswith("tgl") or t.startswith("lnk"):
+                txt.tag_delete(t)
+
+        def link(text, tag, fn):
+            txt.insert("end", text, ("link", tag))
+            txt.tag_bind(tag, "<Button-1>", lambda e: fn())
+            txt.tag_bind(tag, "<Enter>", lambda e: txt.configure(cursor="hand2"))
+            txt.tag_bind(tag, "<Leave>", lambda e: txt.configure(cursor=""))
+        link("💬 Reply", "lnk_reply", lambda: self.app._compose_single_text(row))
+        txt.insert("end", "    ", ("meta",))
+        link("↻ Refresh", "lnk_refresh", lambda: self.app._load_texts(row, self))
+        if stu.get("opted_out"):
+            txt.insert("end", "    ⚠ opted out of texts", ("err",))
+        txt.insert("end", "\n", ("meta",))
+        if not msgs:
+            txt.insert("end", "\nNo texts with this student yet.", ("hint",))
+        for m in msgs:
+            inbound = m.get("direction", "").startswith("in")
+            who = (label if inbound else (m.get("staff") or "Staff"))
+            arrow = "▸" if inbound else "◂"
+            when = fmt_note_date(m.get("when", ""))
+            txt.insert("end", f"{arrow} {who}\n", ("hdr",))
+            meta = "  ·  ".join(x for x in (when, m.get("inbox", "")) if x)
+            if meta:
+                txt.insert("end", meta + "\n", ("meta",))
+            txt.insert("end", (m.get("text") or "") + "\n", ("body",))
+            problem = m.get("error") or (
+                "cancelled" if m.get("cancelled") not in ("", "False", "false",
+                                                          "None") else "")
+            if not problem and m.get("status", "").lower() in ("failed",
+                                                              "undelivered"):
+                problem = m.get("status")
+            if problem:
+                txt.insert("end", f"⚠ {problem}\n", ("err",))
+        txt.configure(state="disabled")
+        self._size_notes_text()
+        self._hide_notes_filterbar()
+        self._hide_load_all_btn()
+        try:
+            txt.see("end")
+        except Exception:
+            pass
+        self._scroll_to_notes()
 
     def _quick_note(self) -> None:
         """File a quick ad-hoc note for the selected student (＋ Note button /
@@ -18292,6 +18374,47 @@ class App:
             f"Text: {'scheduled' if scheduled else 'sent'} in Mongoose "
             f"for {who}.")
         return True
+
+    def _load_texts(self, row: dict, panel) -> None:
+        """Fetch a student's Mongoose text thread (read-only, at user priority)
+        and show it in the student view's notes area."""
+        if not row:
+            return
+        if not self.worker.ready_event.is_set():
+            self._append_log("Browser not ready yet — wait and try again.")
+            return
+        variables = self._text_vars_from_row(row)
+        label = (variables.get("full_name") or str(row.get("Name") or "")
+                 or variables.get("student_id") or "this student")
+        sid = variables.get("student_id", "") or str(
+            row.get("Student ID") or "").strip()
+        term = (self._text_term_for(sid, (row.get("MobilePhone") or ""))
+                or str(row.get("Contact id") or "").strip())
+        course = (variables.get("course_code") or str(
+            row.get("Course Code") or row.get("_course") or "")).strip()
+        if not term:
+            panel.show_notes_message(
+                f"Texts: no Contact id or mobile for {label} — can't find them "
+                "in Mongoose.")
+            return
+        panel.show_texts_loading(label)
+
+        def on_done(res):
+            def ui():
+                if (res or {}).get("error"):
+                    panel.show_notes_message(f"Texts for {label}: {res['error']}")
+                    self._append_log(f"Texts for {label}: {res['error']}",
+                                     error=True)
+                    return
+                panel.show_texts(label, res, row)
+                self._append_log(
+                    f"Texts for {label}: {len(res.get('messages') or [])} "
+                    "message(s) from Mongoose.")
+            try:
+                self.root.after(0, ui)
+            except Exception:
+                pass
+        self.worker.submit_mongoose_thread(term, course, on_done)
 
     def _compose_single_text(self, row: dict) -> None:
         """Compose + send one ad-hoc text to a student from the student view's
