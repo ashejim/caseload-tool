@@ -6734,11 +6734,7 @@ class CaseloadPanel:
             if "stop" in q.lower() or "dump" in q.lower():
                 self.app._dump_inbox_discovery()
             else:
-                self.app._arm_text_capture()
-                self.app._append_log(
-                    "Inbox discovery armed — in the app's Mongoose window, open "
-                    "each course inbox, a few threads (incl. unread / replied), "
-                    "and any filters you use; then type 'inboxdiscover: stop'.")
+                self.app._arm_text_capture(purpose="inbox")
             return "break"
         # TEST: "textapisend:" schedules a test text to the highlighted student
         # via the Mongoose REST API replay (proves the send). Before "textapi".
@@ -13699,17 +13695,25 @@ class App:
 
         self.worker.submit_probe_ea_feed(on_done)
 
-    def _arm_text_capture(self) -> None:
+    def _arm_text_capture(self, purpose: str = "send") -> None:
         """DISCOVERY (textapi:): attach a persistent recorder to the open
         Mongoose tab that captures every text send — tool-driven OR manually
-        composed. Then send/schedule a text and dump with `textapidump:`."""
+        composed. Then send/schedule a text and dump with `textapidump:`.
+        ``purpose='inbox'`` (inboxdiscover:) arms the same recorder with
+        read-only browsing instructions instead."""
         if not self.worker.ready_event.is_set():
             self._append_log("Browser not ready yet — wait and try again.")
             return
 
         def on_done(res):
             def show():
-                if res and res.get("armed"):
+                if res and res.get("armed") and purpose == "inbox":
+                    self._append_log(
+                        "🎯 Inbox discovery armed on the Mongoose tab. Just BROWSE "
+                        "(open inboxes, threads, filters, search) — no need to "
+                        "send anything. Then type 'inboxdiscover: stop'.",
+                        success=True)
+                elif res and res.get("armed"):
                     self._append_log(
                         "🎯 Text-send capture ARMED on the Mongoose tab. Now send "
                         "ONE text — the easiest safe way: compose it MANUALLY in "
