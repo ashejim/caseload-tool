@@ -467,6 +467,12 @@ class BrowserWorker:
         AND manual sends) for the text-send API discovery."""
         self.q.put(("ARM_TEXT_CAPTURE", on_done))
 
+    def submit_dump_inbox_discovery(self, on_done: Callable[[dict], None]) -> None:
+        """Summarize the armed Mongoose capture as endpoint SHAPES only (paths
+        with ids masked, JSON field names, list sizes — no values) to
+        mongoose_inbox_probe.txt. Read-only."""
+        self.q.put(("DUMP_INBOX_DISCOVERY", on_done))
+
     def submit_dump_text_capture(
         self, needle: str, on_done: Callable[[dict], None],
     ) -> None:
@@ -1436,6 +1442,13 @@ class BrowserWorker:
             res = {}
             try:
                 res = self._arm_text_capture_persistent(ctx)
+            finally:
+                on_done(res)
+        elif cmd[0] == "DUMP_INBOX_DISCOVERY":
+            _, on_done = cmd
+            res = {}
+            try:
+                res = self._dump_inbox_discovery(self._text_capture_sink or [])
             finally:
                 on_done(res)
         elif cmd[0] == "DUMP_TEXT_CAPTURE":
@@ -8147,6 +8160,69 @@ class BrowserWorker:
         self._text_capture_sink = sink
         self._text_capture_stop = self._arm_text_send_capture(page, sink)
         return {"armed": True}
+
+    @staticmethod
+    def _json_shape(v, depth: int = 0):
+        """A value-free outline of parsed JSON: dict → {key: shape}, list →
+        [shape of first item, 'len=N'], scalar → its type name."""
+        if depth > 6:
+            return "…"
+        if isinstance(v, dict):
+            return {k: BrowserWorker._json_shape(x, depth + 1)
+                    for k, x in list(v.items())[:60]}
+        if isinstance(v, list):
+            return ([BrowserWorker._json_shape(v[0], depth + 1), f"len={len(v)}"]
+                    if v else ["len=0"])
+        return type(v).__name__
+
+    @staticmethod
+    def _mask_path(url: str) -> str:
+        """URL path with ids masked: numbers / long hex / uuids → {id}, and the
+        query string's VALUES dropped (keys kept)."""
+        import re as _re
+        from urllib.parse import urlsplit, parse_qsl
+        u = urlsplit(url or "")
+        path = _re.sub(r"/(\d+|[0-9a-fA-F]{12,}|[0-9a-fA-F-]{32,36})(?=/|$)",
+                       "/{id}", u.path)
+        keys = [k for k, _v in parse_qsl(u.query, keep_blank_values=True)]
+        return path + (("?" + "&".join(f"{k}=…" for k in keys)) if keys else "")
+
+    def _dump_inbox_discovery(self, sink: list) -> dict:
+        """Write the Mongoose API endpoints seen while the user browsed inboxes
+        and threads — method, masked path, status, count, JSON SHAPE (field
+        names / list sizes only, no values) — to mongoose_inbox_probe.txt."""
+        import json as _json
+        from collections import OrderedDict
+        from src.config import USER_CONFIG_DIR
+        seen: "OrderedDict" = OrderedDict()
+        for rec in sink:
+            if rec.get("kind") != "resp" or not rec.get("_resp"):
+                continue
+            resp = rec["_resp"]
+            try:
+                method = resp.request.method
+            except Exception:
+                method = "?"
+            key = (method, self._mask_path(rec.get("url", "")))
+            e = seen.setdefault(key, {"status": rec.get("status"), "n": 0,
+                                      "shape": None})
+            e["n"] += 1
+            if e["shape"] is None:
+                try:
+                    e["shape"] = self._json_shape(_json.loads(resp.text()))
+                except Exception:
+                    e["shape"] = "(not JSON / unreadable)"
+        lines = ["Mongoose API endpoints seen (shapes only — no values):", ""]
+        for (method, path), e in seen.items():
+            lines += [f"{method} {path}  -> {e['status']}  x{e['n']}",
+                      "  " + _json.dumps(e["shape"])[:6000], ""]
+        path = USER_CONFIG_DIR / "mongoose_inbox_probe.txt"
+        try:
+            path.write_text("\n".join(lines), encoding="utf-8")
+        except Exception as ex:
+            return {"error": str(ex)}
+        return {"path": str(path), "endpoints": [
+            f"{m} {p} -> {e['status']} x{e['n']}" for (m, p), e in seen.items()]}
 
     def _dump_text_capture_persistent(self, needle: str) -> dict:
         """Write the armed capture's recording to text_send_probe.txt, flagging

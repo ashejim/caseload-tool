@@ -6726,6 +6726,20 @@ class CaseloadPanel:
         if q.lower().startswith("textapimap"):
             self.app._probe_mongoose_api()
             return "break"
+        # DISCOVERY: "inboxdiscover:" records the Mongoose API calls made while
+        # you browse inboxes / threads in the app's Mongoose window;
+        # "inboxdiscover: stop" saves endpoint SHAPES (no values) to
+        # mongoose_inbox_probe.txt — groundwork for an in-app texting inbox.
+        if q.lower().startswith("inboxdiscover"):
+            if "stop" in q.lower() or "dump" in q.lower():
+                self.app._dump_inbox_discovery()
+            else:
+                self.app._arm_text_capture()
+                self.app._append_log(
+                    "Inbox discovery armed — in the app's Mongoose window, open "
+                    "each course inbox, a few threads (incl. unread / replied), "
+                    "and any filters you use; then type 'inboxdiscover: stop'.")
+            return "break"
         # TEST: "textapisend:" schedules a test text to the highlighted student
         # via the Mongoose REST API replay (proves the send). Before "textapi".
         if q.lower().startswith("textapisend"):
@@ -13715,6 +13729,30 @@ class App:
                 show()
 
         self.worker.submit_arm_text_capture(on_done)
+
+    def _dump_inbox_discovery(self) -> None:
+        """'inboxdiscover: stop' — save the armed Mongoose capture as endpoint
+        shapes (no values) and log the endpoint list."""
+        def on_done(res):
+            def ui():
+                if (res or {}).get("error"):
+                    self._append_log(f"Inbox discovery: {res['error']}", error=True)
+                    return
+                eps = (res or {}).get("endpoints") or []
+                if not eps:
+                    self._append_log("Inbox discovery: nothing captured — run "
+                                     "'inboxdiscover:' first (Mongoose open), "
+                                     "browse, then stop.")
+                    return
+                self._append_log(f"Inbox discovery: {len(eps)} endpoint(s) → "
+                                 f"{res.get('path')}")
+                for e in eps[:40]:
+                    self._append_log("  " + e)
+            try:
+                self.root.after(0, ui)
+            except Exception:
+                pass
+        self.worker.submit_dump_inbox_discovery(on_done)
 
     def _dump_text_capture(self, needle: str = "") -> None:
         """DISCOVERY (textapidump:<msg>): write the armed capture to

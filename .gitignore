@@ -145,6 +145,7 @@ ea_feed_probe.txt
 flup_save_probe.txt
 text_send_probe.txt
 mongoose_api_probe.txt
+mongoose_inbox_probe.txt
 oc_probe*.txt
 roster_popup_probe.txt
 # Harvested grid request (contains live aura.token — session credential).
