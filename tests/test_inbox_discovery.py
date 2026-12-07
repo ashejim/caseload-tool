@@ -55,6 +55,39 @@ def test_mask_and_shape_and_dump():
     assert '"body": "str"' in text
 
 
+def test_websocket_and_other_hosts_are_summarized_without_values():
+    from src import browser_worker as bwm
+    BW = bwm.BrowserWorker
+
+    class Resp:
+        request = types.SimpleNamespace(method="GET")
+
+        def text(self):
+            return json.dumps([{"threadId": 5, "lastMessage": "SECRET hi"}])
+    frame = (json.dumps({"type": 1, "target": "ReceiveMessage",
+                         "arguments": [{"body": "SECRET reply", "studentId": 9}]})
+             + "\x1e" + json.dumps({"type": 6}) + "\x1e")
+    sink = [{"kind": "resp", "status": 200, "_resp": Resp(),
+             "url": "https://inbox.mongooseresearch.com/v1/threads?page=1"},
+            {"kind": "ws_open", "url": "wss://sms-api.mongooseresearch.com/hub"},
+            {"kind": "ws", "dir": "in",
+             "url": "wss://sms-api.mongooseresearch.com/hub", "payload": frame}]
+    d = Path(tempfile.mkdtemp())
+    import src.config as cfg
+    real = cfg.USER_CONFIG_DIR
+    cfg.USER_CONFIG_DIR = d
+    try:
+        res = object.__new__(BW)._dump_inbox_discovery(sink)
+    finally:
+        cfg.USER_CONFIG_DIR = real
+    eps = res["endpoints"]
+    assert "GET inbox.mongooseresearch.com/v1/threads?page=… -> 200 x1" in eps
+    assert any(e.startswith("WS in sms-api.mongooseresearch.com ReceiveMessage")
+               for e in eps), eps
+    text = (d / "mongoose_inbox_probe.txt").read_text(encoding="utf-8")
+    assert "SECRET" not in text and '"studentId": "int"' in text
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

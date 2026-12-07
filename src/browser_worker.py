@@ -7875,14 +7875,39 @@ class BrowserWorker:
                 # KEEP the Response object and read its body at DUMP time — the
                 # sync Playwright API can't read a body inside this event
                 # callback (it returns empty / "unavailable").
-                if "sms-api.mongooseresearch.com/api/" in (resp.url or ""):
+                if "mongooseresearch.com" in (resp.url or ""):
                     rec["_resp"] = resp
                 sink.append(rec)
+            except Exception:
+                pass
+
+        # Websocket traffic (the inbox may stream over SignalR — the
+        # 'whatsappws/negotiate' call): keep raw frames in memory; the inbox
+        # discovery dump reduces them to target names + shapes (no values).
+        def _on_ws(ws):
+            try:
+                url = ws.url or ""
+                if "mongooseresearch.com" not in url:
+                    return
+                sink.append({"kind": "ws_open", "url": url})
+
+                def rx(payload, _u=url):
+                    if isinstance(payload, str) and len(sink) < 20000:
+                        sink.append({"kind": "ws", "dir": "in", "url": _u,
+                                     "payload": payload[:200000]})
+
+                def tx(payload, _u=url):
+                    if isinstance(payload, str) and len(sink) < 20000:
+                        sink.append({"kind": "ws", "dir": "out", "url": _u,
+                                     "payload": payload[:200000]})
+                ws.on("framereceived", rx)
+                ws.on("framesent", tx)
             except Exception:
                 pass
         try:
             page.on("request", _on_req)
             page.on("response", _on_resp)
+            page.on("websocket", _on_ws)
         except Exception:
             return lambda: None
 
@@ -7890,6 +7915,8 @@ class BrowserWorker:
             try: page.remove_listener("request", _on_req)
             except Exception: pass
             try: page.remove_listener("response", _on_resp)
+            except Exception: pass
+            try: page.remove_listener("websocket", _on_ws)
             except Exception: pass
         return _stop
 
@@ -8194,8 +8221,32 @@ class BrowserWorker:
         import json as _json
         from collections import OrderedDict
         from src.config import USER_CONFIG_DIR
+        from urllib.parse import urlsplit
         seen: "OrderedDict" = OrderedDict()
+        ws_seen: "OrderedDict" = OrderedDict()
         for rec in sink:
+            if rec.get("kind") == "ws":
+                # SignalR JSON protocol: records separated by \x1e; each has a
+                # type (1 = invocation) and, for invocations, a target name.
+                for part in (rec.get("payload") or "").split("\x1e"):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    try:
+                        msg = _json.loads(part)
+                    except Exception:
+                        continue
+                    if not isinstance(msg, dict):
+                        continue
+                    k = (rec.get("dir"), urlsplit(rec.get("url", "")).netloc,
+                         msg.get("type"), msg.get("target") or "")
+                    e = ws_seen.setdefault(k, {"n": 0, "shape": None})
+                    e["n"] += 1
+                    if e["shape"] is None:
+                        e["shape"] = self._json_shape(
+                            {kk: vv for kk, vv in msg.items()
+                             if kk not in ("type", "target")})
+                continue
             if rec.get("kind") != "resp" or not rec.get("_resp"):
                 continue
             resp = rec["_resp"]
@@ -8203,7 +8254,10 @@ class BrowserWorker:
                 method = resp.request.method
             except Exception:
                 method = "?"
-            key = (method, self._mask_path(rec.get("url", "")))
+            host = urlsplit(rec.get("url", "")).netloc
+            path = self._mask_path(rec.get("url", ""))
+            key = (method, path if host.startswith("sms-api.")
+                   else f"{host}{path}")
             e = seen.setdefault(key, {"status": rec.get("status"), "n": 0,
                                       "shape": None})
             e["n"] += 1
@@ -8216,13 +8270,20 @@ class BrowserWorker:
         for (method, path), e in seen.items():
             lines += [f"{method} {path}  -> {e['status']}  x{e['n']}",
                       "  " + _json.dumps(e["shape"])[:6000], ""]
+        if ws_seen:
+            lines += ["", "Websocket messages (SignalR target names + shapes):", ""]
+        for (d, host, typ, target), e in ws_seen.items():
+            lines += [f"WS {d} {host} type={typ} target={target or '-'}  x{e['n']}",
+                      "  " + _json.dumps(e["shape"])[:6000], ""]
         path = USER_CONFIG_DIR / "mongoose_inbox_probe.txt"
         try:
             path.write_text("\n".join(lines), encoding="utf-8")
         except Exception as ex:
             return {"error": str(ex)}
         return {"path": str(path), "endpoints": [
-            f"{m} {p} -> {e['status']} x{e['n']}" for (m, p), e in seen.items()]}
+            f"{m} {p} -> {e['status']} x{e['n']}" for (m, p), e in seen.items()]
+            + [f"WS {d} {h} {t or typ} x{e['n']}"
+               for (d, h, typ, t), e in ws_seen.items()]}
 
     def _dump_text_capture_persistent(self, needle: str) -> dict:
         """Write the armed capture's recording to text_send_probe.txt, flagging
