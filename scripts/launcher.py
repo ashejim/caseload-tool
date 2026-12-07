@@ -13763,7 +13763,11 @@ class App:
                 self.root.after(0, ui)
             except Exception:
                 pass
-        self.worker.submit_inbox_discovery_auto(on_done)
+        # A few real Contact ids (the send path finds Mongoose students by
+        # them) so one student's message history can be replayed.
+        cids = [c for c in (getattr(self, "_contact_ids", {}) or {}).values()
+                if str(c).startswith("003")][:8]
+        self.worker.submit_inbox_discovery_auto(on_done, cids)
 
     def _dump_inbox_discovery(self) -> None:
         """'inboxdiscover: stop' — save the armed Mongoose capture as endpoint

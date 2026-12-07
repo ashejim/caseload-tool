@@ -150,6 +150,48 @@ def test_auto_discovery_opens_inboxes_and_replays_history_read_only():
     assert '"direction": "str"' in text
 
 
+def test_auto_discovery_finds_a_student_by_contact_id():
+    from src import browser_worker as bwm
+    calls = []
+
+    class Page:
+        url = "https://sms.mongooseresearch.com/shared/3088/inbox"
+
+        def goto(self, url, **k):
+            pass
+
+        def wait_for_timeout(self, ms):
+            pass
+    w = object.__new__(bwm.BrowserWorker)
+    w._mongoose_page = lambda ctx: Page()
+    w._mongoose_token = {"token": "t"}
+    w.on_status = lambda m: None
+    w._arm_text_send_capture = lambda page, sink: (lambda: None)
+
+    def api(page, tok, method, ep, body=None):
+        calls.append((method, ep, (body or {}).get("searchText")))
+        if ep == "/api/groupaccounts":
+            return {"status": 200, "body": json.dumps([{"id": 3088}])}
+        if ep == "/api/students/search":
+            return {"status": 200, "body": json.dumps(
+                [{"id": 55}] if (body or {}).get("searchText") == "003B" else [])}
+        if "/history" in ep:
+            return {"status": 200, "body": json.dumps({"results": []})}
+        return {"status": 404, "body": ""}
+    w._mongoose_api = api
+    d = Path(tempfile.mkdtemp())
+    import src.config as cfg
+    real = cfg.USER_CONFIG_DIR
+    cfg.USER_CONFIG_DIR = d
+    try:
+        res = w._inbox_discovery_auto(None, ["003A", "003B", "003C"])
+    finally:
+        cfg.USER_CONFIG_DIR = real
+    assert ("GET", "/api/students/55/history?skip=0&take=20", None) in calls
+    assert ("POST", "/api/students/search", "003C") not in calls   # stops at a hit
+    assert res["history_replayed"]
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

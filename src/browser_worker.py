@@ -479,12 +479,13 @@ class BrowserWorker:
         AND manual sends) for the text-send API discovery."""
         self.q.put(("ARM_TEXT_CAPTURE", on_done))
 
-    def submit_inbox_discovery_auto(self, on_done: Callable[[dict], None]) -> None:
+    def submit_inbox_discovery_auto(self, on_done: Callable[[dict], None],
+                                    contact_ids: Optional[list] = None) -> None:
         """Automatic inbox discovery (read-only): open each shared inbox in the
         Mongoose tab while recording, read responses immediately, replay one
         student's message history, then write SHAPES only (see
         _inbox_discovery_auto)."""
-        self.q.put(("INBOX_DISCOVER_AUTO", on_done))
+        self.q.put(("INBOX_DISCOVER_AUTO", on_done, list(contact_ids or [])))
 
     def submit_dump_inbox_discovery(self, on_done: Callable[[dict], None]) -> None:
         """Summarize the armed Mongoose capture as endpoint SHAPES only (paths
@@ -1464,10 +1465,10 @@ class BrowserWorker:
             finally:
                 on_done(res)
         elif cmd[0] == "INBOX_DISCOVER_AUTO":
-            _, on_done = cmd
+            _, on_done, cids = cmd
             res = {}
             try:
-                res = self._inbox_discovery_auto(ctx)
+                res = self._inbox_discovery_auto(ctx, cids)
             except Exception as e:
                 res = {"error": f"inbox discovery crashed: {e}"}
             finally:
@@ -8242,7 +8243,7 @@ class BrowserWorker:
         keys = [k for k, _v in parse_qsl(u.query, keep_blank_values=True)]
         return path + (("?" + "&".join(f"{k}=…" for k in keys)) if keys else "")
 
-    def _inbox_discovery_auto(self, ctx) -> dict:
+    def _inbox_discovery_auto(self, ctx, contact_ids=None) -> dict:
         """READ-ONLY discovery of how Mongoose loads inbox threads + messages:
         record while opening each shared inbox page (catches the websocket from
         its start), read each response body right away (later they're evicted),
@@ -8287,6 +8288,21 @@ class BrowserWorker:
         extra: list = []
         sid = None
         stop = self._arm_text_send_capture(page, sink)
+        # Requests made by web/service workers don't reach page.on('response')
+        # — record browser-wide too (Mongoose may load its inbox in a worker).
+        def _ctx_resp(resp):
+            try:
+                if "mongooseresearch.com" in (resp.url or "") and \
+                        getattr(resp, "frame", None) is None:
+                    sink.append({"kind": "resp", "status": resp.status,
+                                 "url": resp.url, "_resp": resp,
+                                 "via": "worker"})
+            except Exception:
+                pass
+        try:
+            ctx.on("response", _ctx_resp)
+        except Exception:
+            pass
 
         def read_new(start):
             for rec in sink[start:]:
@@ -8307,12 +8323,28 @@ class BrowserWorker:
                     pass
                 page.wait_for_timeout(12000)
                 read_new(start)
+                try:
+                    self.on_status(f"  [inbox] page is now {page.url}")
+                except Exception:
+                    pass
             # One student's message history (the thread view's data).
             for rec in sink:
                 m = _re.search(r"/api/students/(\d+)", rec.get("url", ""))
                 if m:
                     sid = m.group(1)
                     break
+            for cid in (contact_ids or [])[:8]:
+                if sid:
+                    break
+                sr = self._mongoose_api(page, tok, "POST", "/api/students/search",
+                                        {"includeOptOut": True, "searchText": cid})
+                found: list = []
+                try:
+                    _dict_ids(_json.loads(sr.get("body") or "[]"), found)
+                except ValueError:
+                    pass
+                if found:
+                    sid = found[0]
             if not sid:
                 for term in ("a", "e", "1"):
                     sr = self._mongoose_api(
@@ -8342,6 +8374,10 @@ class BrowserWorker:
         finally:
             try:
                 stop()
+            except Exception:
+                pass
+            try:
+                ctx.remove_listener("response", _ctx_resp)
             except Exception:
                 pass
         res = self._dump_inbox_discovery(api_extra + sink + extra)
