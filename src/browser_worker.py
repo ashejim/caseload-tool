@@ -7915,8 +7915,8 @@ class BrowserWorker:
         def _on_ws(ws):
             try:
                 url = ws.url or ""
-                if "mongooseresearch.com" not in url:
-                    return
+                # Any host: Mongoose's SignalR negotiate redirects the socket
+                # to an Azure SignalR address, not a mongooseresearch.com one.
                 sink.append({"kind": "ws_open", "url": url})
 
                 def rx(payload, _u=url):
@@ -8257,15 +8257,21 @@ class BrowserWorker:
         if not tok:
             return {"error": "No Mongoose sign-in token yet — reload the Mongoose "
                     "tab (signed in) and retry."}
-        r = self._mongoose_api(page, tok, "GET", "/api/sharedinboxes")
-        try:
-            inboxes = _json.loads(r.get("body") or "[]")
-        except ValueError:
-            inboxes = []
-        if isinstance(inboxes, dict):
-            inboxes = inboxes.get("results") or inboxes.get("items") or []
-        ids = [str(i.get("id")) for i in inboxes
-               if isinstance(i, dict) and i.get("id") is not None][:8]
+        # The inboxes (/shared/<group account id>/inbox) of the CURRENT
+        # department — group accounts are department-scoped.
+        ids = []
+        for ep in ("/api/groupaccounts", "/api/sharedinboxes"):
+            r = self._mongoose_api(page, tok, "GET", ep)
+            try:
+                got = _json.loads(r.get("body") or "[]")
+            except ValueError:
+                got = []
+            if isinstance(got, dict):
+                got = got.get("results") or got.get("items") or []
+            ids = [str(i.get("id")) for i in got
+                   if isinstance(i, dict) and i.get("id") is not None][:8]
+            if ids:
+                break
         sink: list = []
         extra: list = []
         sid = None
@@ -8296,6 +8302,17 @@ class BrowserWorker:
                 if m:
                     sid = m.group(1)
                     break
+            if not sid:
+                sr = self._mongoose_api(page, tok, "POST", "/api/students/search",
+                                        {"includeOptOut": True, "searchText": "a"})
+                try:
+                    arr = _json.loads(sr.get("body") or "[]")
+                except ValueError:
+                    arr = []
+                if isinstance(arr, dict):
+                    arr = arr.get("results") or []
+                sid = next((str(c.get("id")) for c in arr
+                            if isinstance(c, dict) and c.get("id")), None)
             if sid:
                 h = self._mongoose_api(page, tok, "GET",
                                        f"/api/students/{sid}/history?skip=0&take=20")
