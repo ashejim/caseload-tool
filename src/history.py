@@ -4973,3 +4973,43 @@ def momi_capture_status(*, db_path=HISTORY_DB) -> dict:
                 "last_captured": r["last"] or None}
     finally:
         conn.close()
+
+
+def texts_seen(*, db_path=HISTORY_DB) -> dict:
+    """{student key (Contact id / mobile): timestamp of the newest incoming
+    text the user has seen in the app's 💬 Texts} — drives the 'New' flag."""
+    import json
+    conn = _connect(db_path)
+    try:
+        raw = _meta_get(conn, "texts_seen")
+    finally:
+        conn.close()
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def mark_texts_seen(key: str, ts: str, *, db_path=HISTORY_DB) -> None:
+    """Record that the user has seen ``key``'s texts up to ``ts`` (keeps the
+    later of the stored and given timestamps)."""
+    import json
+    if not key or not ts:
+        return
+    conn = _connect(db_path)
+    try:
+        with conn:
+            raw = _meta_get(conn, "texts_seen")
+            try:
+                d = json.loads(raw) if raw else {}
+            except ValueError:
+                d = {}
+            if not isinstance(d, dict):
+                d = {}
+            if str(ts) > str(d.get(key) or ""):
+                d[key] = str(ts)
+                conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                             ("texts_seen", json.dumps(d)))
+    finally:
+        conn.close()

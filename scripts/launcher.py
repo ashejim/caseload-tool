@@ -4395,6 +4395,8 @@ class CaseloadPanel:
         row = self._focused_row()
         if row is not None:
             self.show_quick_view(row)
+            if getattr(self, "_texts_mode", False):
+                self._show_cached_texts(row)
 
     def _open_departures_dialog(self) -> None:
         """Show students who left the caseload since the last history capture
@@ -6366,6 +6368,7 @@ class CaseloadPanel:
         txt.insert("end", "\n", ("meta",))
         if not msgs:
             txt.insert("end", "\nNo texts with this student yet.", ("hint",))
+        sched = list((res or {}).get("scheduled") or [])
         for m in msgs:
             inbound = m.get("direction", "").startswith("in")
             who = (label if inbound else (m.get("staff") or "Staff"))
@@ -6384,6 +6387,13 @@ class CaseloadPanel:
                 problem = m.get("status")
             if problem:
                 txt.insert("end", f"⚠ {problem}\n", ("err",))
+        for m in sched:
+            txt.insert("end", f"⏰ Scheduled — {m.get('staff') or 'Staff'}\n",
+                       ("hdr",))
+            when = fmt_note_date(m.get("when", "")) or m.get("when", "")
+            if when:
+                txt.insert("end", f"sends {when}\n", ("meta",))
+            txt.insert("end", (m.get("text") or "") + "\n", ("body",))
         txt.configure(state="disabled")
         self._size_notes_text()
         self._hide_notes_filterbar()
@@ -7577,6 +7587,7 @@ class CaseloadPanel:
     _VIEW_OFFCASELOAD = "🔎 Off-caseload (not yours)"
     _VIEW_LIVE = "◀ Live caseload"
     _VIEW_COHORT = "👥 Course cohort…"
+    _VIEW_TEXTS = "💬 Texts"
 
     def _load_views(self) -> list:
         import json
@@ -7652,14 +7663,18 @@ class CaseloadPanel:
         archived = getattr(self, "_archived_mode", False)
         offcl = getattr(self, "_offcaseload_mode", False)
         cohort = getattr(self, "_cohort_mode", False)
+        texts = getattr(self, "_texts_mode", False)
         values = []
-        if archived or offcl or cohort:
+        if archived or offcl or cohort or texts:
             values.append(self._VIEW_LIVE)          # way back to the live caseload
-        values += names + [self._VIEW_COHORT, self._VIEW_ARCHIVED, self._VIEW_SAVE]
+        values += names + [self._VIEW_TEXTS, self._VIEW_COHORT,
+                           self._VIEW_ARCHIVED, self._VIEW_SAVE]
         if names:
             values.append(self._VIEW_MANAGE)
         self.view_menu.configure(values=values)
-        if cohort:
+        if texts:
+            self.view_menu.set(self._VIEW_TEXTS)
+        elif cohort:
             self.view_menu.set("👥 " + ", ".join(self._cohort_courses or []))
         elif offcl:
             self.view_menu.set(self._VIEW_OFFCASELOAD)
@@ -7678,8 +7693,16 @@ class CaseloadPanel:
             self._exit_offcaseload_mode(repopulate=repopulate)
         elif getattr(self, "_cohort_mode", False):
             self._exit_cohort_mode(repopulate=repopulate)
+        elif getattr(self, "_texts_mode", False):
+            self._exit_texts_mode(repopulate=repopulate)
 
     def _on_view_select(self, choice: str) -> None:
+        if choice == self._VIEW_TEXTS:
+            if getattr(self, "_texts_mode", False):
+                self.app._start_text_scan(manual=True)   # re-pick = refresh
+            else:
+                self._enter_texts_mode()
+            return
         if choice == self._VIEW_COHORT:
             self._refresh_view_menu()          # keep the label until chosen
             self._cohort_dialog()
@@ -7787,6 +7810,95 @@ class CaseloadPanel:
             self.search_entry.configure(placeholder_text="Search caseload…")
         except Exception:
             pass
+
+    # ---- 💬 Texts mode (students with Mongoose texts, newest first) -------
+    def _enter_texts_mode(self) -> None:
+        """Switch the grid to the students who have texts (from the app's
+        background Mongoose scan). Selecting one shows them in the student
+        view with their thread; filters work on Source / CI / Course / Reply /
+        New like any column."""
+        self._exit_special_modes(repopulate=False)
+        self._texts_mode = True
+        self._texts_rows = self.app._texts_view_rows()
+        self._show_texts_banner()
+        self.populate()
+        self._refresh_view_menu()
+        self._refresh_filter_columns()
+        if self.app._texts_last_scan is None:
+            self.app._append_log("💬 Texts: reading recent texts from Mongoose…")
+            self.app._start_text_scan(manual=True)
+        else:
+            self.app._append_log(
+                f"💬 Texts: {len(self._texts_rows)} student(s) with texts "
+                f"(as of {self.app._texts_last_scan:%H:%M}; re-pick 💬 Texts "
+                "to refresh).")
+
+    def _exit_texts_mode(self, repopulate: bool = True) -> None:
+        self._texts_mode = False
+        self._texts_rows = None
+        self._hide_archived_banner()
+        self._refresh_filter_columns()
+        if repopulate:
+            self.populate()
+            self._refresh_view_menu()
+
+    def refresh_texts_rows(self) -> None:
+        """New scan results → rebuild the Texts list, keeping the selection."""
+        if not getattr(self, "_texts_mode", False):
+            return
+        cur = self._focused_row()
+        self._texts_rows = self.app._texts_view_rows()
+        self.populate()
+        if cur is not None:
+            for iid, r in self._row_by_iid.items():
+                if r is cur:
+                    try:
+                        self.tree.focus(iid)
+                        self.tree.selection_set(iid)
+                        self.tree.see(iid)
+                    except Exception:
+                        pass
+                    break
+
+    def _show_texts_banner(self) -> None:
+        try:
+            if not hasattr(self, "_caseload_label_fg"):
+                self._caseload_label_fg = self.caseload_label.cget("text_color")
+            self.caseload_label.configure(
+                text="💬 Texts", text_color=("#1a7f37", "#3fb950"))
+            self.search_entry.configure(placeholder_text="Search texts…")
+        except Exception:
+            pass
+
+    def _texts_row_for(self, src_row) -> Optional[dict]:
+        for r in getattr(self, "_texts_rows", None) or []:
+            if r.get("_texts_src") is src_row:
+                return r
+        return None
+
+    def _show_cached_texts(self, src_row: dict) -> None:
+        """Texts mode: show the selected student's thread from the scan cache
+        right away (↻ Refresh in it re-reads Mongoose), and mark it seen."""
+        tr = self._texts_row_for(src_row)
+        if tr is None:
+            return
+        th = self.app._texts_threads.get(tr["_texts_key"]) or {}
+        self.show_texts(tr.get("Name") or "this student", {
+            "ok": True, "messages": th.get("messages") or [],
+            "total": th.get("total"), "scheduled": th.get("scheduled"),
+            "student": {"opted_out": th.get("opted_out")}}, src_row)
+        if tr.get("New"):
+            tr["New"] = ""
+            self.app._mark_texts_seen(tr["_texts_key"], tr.get("_last_in", ""))
+            for iid, r in self._row_by_iid.items():
+                if r is src_row:
+                    try:
+                        cols = list(self.tree["columns"])
+                        if "New" in cols:
+                            self.tree.set(iid, "New", "")
+                    except Exception:
+                        pass
+                    break
 
     # ---- Course-cohort mode (my team's students in chosen courses) -------
     def _cohort_dialog(self) -> None:
@@ -8801,6 +8913,20 @@ class CaseloadPanel:
     def _apply_column_layout(self, headers: list[str]) -> None:
         """Set the Treeview's displaycolumns (show/hide + order) and saved
         widths from the persisted prefs."""
+        if getattr(self, "_texts_mode", False):
+            # The Texts list has its own fixed column set (not the caseload
+            # layout).
+            try:
+                self.tree["displaycolumns"] = list(headers)
+                for h, w in (("Name", 160), ("StudentID", 90),
+                             ("CourseCode", 70), ("CI", 120), ("Source", 60),
+                             ("Reply", 105), ("New", 40), ("Last text", 120),
+                             ("From", 120), ("Preview", 360)):
+                    if h in headers:
+                        self.tree.column(h, width=w)
+            except Exception:
+                pass
+            return
         prefs = self._load_col_prefs()
         visible = self._resolve_display_columns(headers, prefs)
         # Defensive: displaycolumns MUST only name columns the tree actually
@@ -8846,6 +8972,8 @@ class CaseloadPanel:
         on Apply, and on teardown (pop-out/re-dock, app close) so a
         drag-resize survives even without opening the chooser."""
         import json
+        if getattr(self, "_texts_mode", False):
+            return            # the Texts list's columns aren't the caseload's
         try:
             cols = list(self.tree["columns"])
         except Exception:
@@ -9140,6 +9268,8 @@ class CaseloadPanel:
             return self._offcaseload_rows or []
         if getattr(self, "_cohort_mode", False):
             return self._cohort_rows or []
+        if getattr(self, "_texts_mode", False):
+            return self._texts_rows or []
         if getattr(self, "_search_archived", False):
             return (self.app._caseload_rows or []) + (self._archived_rows or [])
         return self.app._caseload_rows or []
@@ -9225,7 +9355,9 @@ class CaseloadPanel:
                         for h in headers],
                 tags=tuple(tags),
             )
-            self._row_by_iid[iid] = r
+            # 💬 Texts rows stand for the student's real caseload / cohort
+            # row — selecting / opening / checking works on that.
+            self._row_by_iid[iid] = r.get("_texts_src") or r
         self._after_selection_change()
         self.update_freshness(count=len(view), total=len(rows))
 
@@ -9961,6 +10093,9 @@ class App:
             # to the full grid-JSON column set on its own as soon as the feed is
             # healthy — so the user never has to click ↻ to get their columns.
             self.root.after(15_000, self._heal_caseload_source_tick)
+            # 💬 Texts: first background read of recent texts after startup
+            # settles (Mongoose signed in by then), then every N minutes.
+            self.root.after(180_000, self._texts_poll_tick)
 
         # One-time heads-up if this machine has no Outlook Classic (email
         # sending needs it — "new Outlook"/web can't be automated).
@@ -18375,6 +18510,139 @@ class App:
             f"for {who}.")
         return True
 
+    # ---- 💬 Texts: background scan of recent Mongoose texts ----------------
+    _texts_last_scan = None          # datetime of the last finished scan
+
+    @property
+    def _texts_threads(self) -> dict:
+        """{student key (Contact id / mobile): {mid, name, course, opted_out,
+        messages, total}} from the last scans (merged)."""
+        return self.__dict__.setdefault("_texts_threads_d", {})
+
+    def _texts_view_rows(self) -> list:
+        from src import texts_view, history
+        try:
+            seen = history.texts_seen()
+        except Exception:
+            seen = {}
+        src = self.__dict__.get("_texts_src_by_key") or {}
+        return texts_view.build_rows(self._texts_threads, src, seen, me="me")
+
+    def _mark_texts_seen(self, key: str, ts: str) -> None:
+        if not key or not ts:
+            return
+        try:
+            from src import history
+            history.mark_texts_seen(key, ts)
+        except Exception:
+            pass
+
+    def _texts_cohort_rows(self) -> list:
+        """The chosen cohort courses' rows for the scan (reloaded hourly — the
+        cohort build reads history + rosters)."""
+        courses = self._parse_courses(
+            getattr(self.settings, "cohort_view_courses", ""))
+        if not courses:
+            return []
+        cached = self.__dict__.get("_texts_cohort_cache")
+        if cached and cached[0] == tuple(courses) and \
+                time.time() - cached[1] < 3600:
+            return cached[2]
+        try:
+            from src import cohort_view
+            rows = cohort_view.load(courses)
+        except Exception:
+            rows = []
+        self._texts_cohort_cache = (tuple(courses), time.time(), rows)
+        return rows
+
+    def _start_text_scan(self, manual: bool = False) -> None:
+        """Read recent texts for the caseload (+ the cohort courses) from
+        Mongoose in the background, then refresh the 💬 Texts list and log
+        texts that arrived since the last scan."""
+        if self.__dict__.get("_texts_scan_running"):
+            if manual:
+                self._append_log("💬 Texts: a scan is already running…")
+            return
+        if self._offline or not self.worker.ready_event.is_set():
+            return
+        self._texts_scan_running = True
+        caseload = list(self._caseload_rows or [])
+
+        def prep():
+            from src import texts_view
+            try:
+                students, src = texts_view.scan_targets(
+                    caseload, self._texts_cohort_rows(), self._text_term_for)
+            except Exception as e:
+                students, src = [], {}
+                self.root.after(0, lambda: self._append_log(
+                    f"💬 Texts: couldn't list students to scan: {e}", error=True))
+            if not students:
+                self._texts_scan_running = False
+                return
+            self._texts_src_by_key = src
+            self.worker.submit_mongoose_text_scan(
+                students, lambda res: self.root.after(
+                    0, lambda: self._on_text_scan(res, manual)))
+        threading.Thread(target=prep, daemon=True, name="texts-scan").start()
+
+    def _on_text_scan(self, res: dict, manual: bool) -> None:
+        from datetime import datetime as _dt
+        from src import texts_view
+        self._texts_scan_running = False
+        if (res or {}).get("error"):
+            if manual:
+                self._append_log(f"💬 Texts: {res['error']} (open 🐭 Mongoose "
+                                 "and sign in, then re-pick 💬 Texts)",
+                                 error=True)
+            return
+        threads = res.get("threads") or {}
+        src = self.__dict__.get("_texts_src_by_key") or {}
+        first = self._texts_last_scan is None
+        arrived = []
+        for key, th in threads.items():
+            old = self._texts_threads.get(key)
+            new_in = texts_view.summarize(th.get("messages") or [])["last_in"]
+            if not first and new_in and new_in > (texts_view.summarize(
+                    (old or {}).get("messages") or [])["last_in"] if old else ""):
+                arrived.append(key)
+            if old and old.get("scheduled"):
+                th.setdefault("scheduled", old["scheduled"])
+            self._texts_threads[key] = th
+        self._texts_last_scan = _dt.now()
+        for key in arrived:
+            row = (src.get(key) or ({}, ""))[0]
+            th = threads[key]
+            self._append_log(f"💬 New text from {row.get('Name') or th.get('name') or 'a student'}"
+                             f" ({th.get('course') or '?'}) — open 💬 Texts.")
+        n = sum(1 for th in threads.values() if th.get("messages"))
+        if manual or first:
+            self._append_log(
+                f"💬 Texts: {n} student(s) with texts"
+                + (" (partial — paused for your other work)"
+                   if res.get("partial") else "") + ".")
+        try:
+            self.caseload_panel.refresh_texts_rows()
+        except Exception:
+            pass
+
+    def _texts_poll_tick(self) -> None:
+        """Re-scan texts every texts_scan_minutes (sooner while the 💬 Texts
+        view is open) — the 'live' feed until Mongoose's push channel is
+        wired."""
+        mins = int(getattr(self.settings, "texts_scan_minutes", 10) or 0)
+        if mins > 0:
+            try:
+                in_view = bool(getattr(self.caseload_panel, "_texts_mode", False))
+            except Exception:
+                in_view = False
+            last = self._texts_last_scan
+            gap = 3 * 60 if in_view else mins * 60
+            if last is None or (time.time() - last.timestamp()) >= gap:
+                self._start_text_scan()
+        self.root.after(60_000, self._texts_poll_tick)
+
     def _load_texts(self, row: dict, panel) -> None:
         """Fetch a student's Mongoose text thread (read-only, at user priority)
         and show it in the student view's notes area."""
@@ -18407,9 +18675,20 @@ class App:
                                      error=True)
                     return
                 panel.show_texts(label, res, row)
+                th = self._texts_threads.get(term)
+                if th is not None:
+                    th.update(messages=res.get("messages") or [],
+                              total=res.get("total"),
+                              scheduled=res.get("scheduled") or [])
+                msgs = res.get("messages") or []
+                last_in = max((m["when"] for m in msgs
+                               if m.get("direction", "").startswith("in")),
+                              default="")
+                self._mark_texts_seen(term, last_in)
+                sched = res.get("scheduled") or []
                 self._append_log(
-                    f"Texts for {label}: {len(res.get('messages') or [])} "
-                    "message(s) from Mongoose.")
+                    f"Texts for {label}: {len(msgs)} message(s) from Mongoose"
+                    + (f", {len(sched)} scheduled" if sched else "") + ".")
             try:
                 self.root.after(0, ui)
             except Exception:

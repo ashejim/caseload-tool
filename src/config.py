@@ -438,6 +438,9 @@ class Settings:
     l360_list_hide_native: bool = False
     # Courses last chosen in the viewer's "👥 Course cohort" view.
     cohort_view_courses: str = ""
+    # 💬 Texts: re-read recent Mongoose texts for the caseload (+ the chosen
+    # cohort courses) in the background every N minutes (0 = only on demand).
+    texts_scan_minutes: int = 10
     # Extra caseload columns shown in the Learner360 student panel (JSON list
     # of column keys), chosen with the panel's ⚙ Fields picker.
     l360_panel_fields: str = ""

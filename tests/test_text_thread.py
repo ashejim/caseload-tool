@@ -98,10 +98,13 @@ def test_panel_renders_thread_with_reply_link():
              "cancelled": ""},
             {"when": "2026-12-03T15:00:00", "direction": "outgoing", "staff": "Jim Ashe",
              "inbox": "C949 Inbox", "text": "Checking in", "status": "Failed",
-             "error": "", "cancelled": ""}]}
+             "error": "", "cancelled": ""}],
+            "scheduled": [{"when": "2026-12-20T15:00:00", "text": "Reminder",
+                           "staff": "Jim Ashe"}]}
         p.show_texts("Ann Lee", res, {"Name": "Ann Lee"})
         text = box.get("1.0", "end")
         assert "💬 Reply" in text and "▸ Ann Lee" in text and "◂ Jim Ashe" in text
+        assert "⏰ Scheduled — Jim Ashe" in text and "Reminder" in text
         assert "⚠ Failed" in text and p.title == "Texts with Ann Lee (2 of 5)"
         # the Reply link opens the composer for this student
         assert box.tag_ranges("lnk_reply")

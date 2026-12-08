@@ -51,7 +51,8 @@ BACKGROUND_CMDS = frozenset({
     "APPROVAL_CHECK", "COURSE_ASSESS", "CPT", "DOWNLOAD_OUTCOMES_ARCHIVE",
     "EXPORT_SEGMENTS", "L360_ACTIVITY", "L360_COHORT", "L360_DISCOVER",
     "L360_MOMI", "L360_MOMI_STEP", "L360_NOTES", "L360_OPEN", "L360_PLAN",
-    "L360_ROSTER", "REFRESH_ROSTER", "SCRAPE_ALL_TASK_STATUS",
+    "L360_ROSTER", "MONGOOSE_TEXT_SCAN", "REFRESH_ROSTER",
+    "SCRAPE_ALL_TASK_STATUS",
 })
 
 
@@ -485,6 +486,14 @@ class BrowserWorker:
         """READ-ONLY: one student's Mongoose text thread (see
         _mongoose_thread). ``term`` = SF Contact id or mobile."""
         self.q.put(("MONGOOSE_THREAD", term, course, take, on_done))
+
+    def submit_mongoose_text_scan(self, students: list,
+                                  on_done: Callable[[dict], None],
+                                  take: int = 20) -> None:
+        """READ-ONLY, background priority: recent texts for many students at
+        once (see _mongoose_text_scan) — feeds the viewer's 💬 Texts list.
+        ``students`` = [{key, term, course}]."""
+        self.q.put(("MONGOOSE_TEXT_SCAN", list(students or []), take, on_done))
 
     def submit_inbox_discovery_auto(self, on_done: Callable[[dict], None],
                                     contact_ids: Optional[list] = None) -> None:
@@ -1469,6 +1478,15 @@ class BrowserWorker:
             res = {}
             try:
                 res = self._arm_text_capture_persistent(ctx)
+            finally:
+                on_done(res)
+        elif cmd[0] == "MONGOOSE_TEXT_SCAN":
+            _, students, take, on_done = cmd
+            res = {}
+            try:
+                res = self._mongoose_text_scan(ctx, students, take)
+            except Exception as e:
+                res = {"error": f"couldn't scan texts: {e}"}
             finally:
                 on_done(res)
         elif cmd[0] == "MONGOOSE_THREAD":
@@ -8270,6 +8288,12 @@ class BrowserWorker:
                 {"includeOptOut": True, "searchText": term})).get("body") or "[]")
         except Exception:
             arr = []
+        return self._match_mongoose_student(arr, term)
+
+    @staticmethod
+    def _match_mongoose_student(arr, term: str) -> Optional[dict]:
+        """The /api/students/search hit whose campusStudentId (= SF Contact id)
+        or mobile matches ``term``; None if none does."""
         if isinstance(arr, dict):
             arr = arr.get("results") or []
         digits = "".join(ch for ch in str(term) if ch.isdigit())
@@ -8346,8 +8370,28 @@ class BrowserWorker:
             data = _json.loads(h.get("body") or "{}")
         except ValueError:
             return {"error": "Mongoose's thread reply wasn't readable."}
+        msgs = self._norm_mongoose_history(data)
+        name = " ".join(x for x in (stu.get("firstName"), stu.get("lastName")) if x)
+        res = {"ok": True, "messages": msgs,
+               "total": (data.get("meta") or {}).get("total", len(msgs)),
+               "student": {"id": stu.get("id"), "name": name,
+                           "opted_out": bool(stu.get("optedOut"))}}
+        # Upcoming scheduled texts for this student (best-effort — the thread
+        # still shows if Mongoose's scheduled list can't be read).
+        try:
+            res["scheduled"] = self._mongoose_scheduled_for(page, tok, stu)
+        except Exception as e:
+            res["scheduled"] = []
+            res["scheduled_error"] = str(e)
+        return res
+
+    @staticmethod
+    def _norm_mongoose_history(data) -> list:
+        """/api/students/{id}/history JSON → [{when, direction, staff, inbox,
+        text, status, error, cancelled}] oldest → newest (blank events that
+        carry no text or media dropped)."""
         msgs = []
-        for m in data.get("results") or []:
+        for m in (data or {}).get("results") or []:
             if not isinstance(m, dict):
                 continue
             text = str(m.get("message") or "").strip()
@@ -8364,11 +8408,297 @@ class BrowserWorker:
                 "cancelled": str(m.get("cancelled") or "").strip(),
             })
         msgs.sort(key=lambda x: x["when"])
-        name = " ".join(x for x in (stu.get("firstName"), stu.get("lastName")) if x)
-        return {"ok": True, "messages": msgs,
-                "total": (data.get("meta") or {}).get("total", len(msgs)),
-                "student": {"id": stu.get("id"), "name": name,
-                            "opted_out": bool(stu.get("optedOut"))}}
+        return msgs
+
+    def _mongoose_api_many(self, page, tok, reqs: list, conc: int = 6) -> list:
+        """Many Mongoose API calls in ONE in-page evaluate (``conc`` at a time)
+        — [(method, ep, body)] → [{status, body}] in the same order. Much
+        faster than one evaluate per call for scanning a caseload."""
+        if not reqs:
+            return []
+        return page.evaluate(
+            """async ([reqs, tok, conc]) => {
+                const out = new Array(reqs.length);
+                let next = 0;
+                async function one() {
+                    while (next < reqs.length) {
+                        const i = next++;
+                        const [method, ep, body] = reqs[i];
+                        const opts = {method, headers: {
+                            'Authorization': 'Bearer ' + tok,
+                            'Content-Type': 'application/json'}};
+                        if (body !== null) opts.body = JSON.stringify(body);
+                        try {
+                            const r = await fetch(
+                                'https://sms-api.mongooseresearch.com' + ep, opts);
+                            let t = ''; try { t = await r.text(); } catch (e) {}
+                            out[i] = {status: r.status, body: t};
+                        } catch (e) { out[i] = {status: 'fetch-error', body: String(e)}; }
+                    }
+                }
+                await Promise.all(Array.from({length: Math.min(conc, reqs.length)}, one));
+                return out;
+            }""", [[[m, e, b] for m, e, b in reqs], tok, int(conc)])
+
+    def _mongoose_text_scan(self, ctx, students: list, take: int = 20) -> dict:
+        """READ-ONLY: recent texts for many students — grouped by course
+        (switching the API session to each course's department once), find
+        each student's Mongoose id by Contact id / mobile (cached for the
+        session) and read their last ``take`` history events, all through
+        batched in-page fetches. Yields to user commands (returns what it has
+        with partial=True). Returns {ok, threads: {key: {mid, name,
+        opted_out, course, messages, total}}, partial, not_found}."""
+        import json as _json
+        page = self._mongoose_page(ctx)
+        if page is None:
+            return {"error": "Mongoose isn't open."}
+        tok = (self._mongoose_token or {}).get("token")
+        if not tok:
+            return {"error": "Mongoose isn't signed in."}
+        ids = self.__dict__.setdefault("_mongoose_ids", {})
+        groups: dict = {}
+        for s in students or []:
+            term = str(s.get("term") or "").strip()
+            if term:
+                groups.setdefault(str(s.get("course") or "").strip().upper(),
+                                  []).append(s)
+        threads, not_found, partial = {}, 0, False
+        for course, group in groups.items():
+            if self.interrupted():
+                partial = True
+                break
+            if course:
+                tok = self._mongoose_switch_department(page, tok, course) or tok
+            todo = [s for s in group if (course, s["term"]) not in ids]
+            if todo:
+                got = self._mongoose_api_many(page, tok, [
+                    ("POST", "/api/students/search",
+                     {"includeOptOut": True, "searchText": s["term"]})
+                    for s in todo])
+                for s, r in zip(todo, got):
+                    try:
+                        arr = _json.loads((r or {}).get("body") or "[]")
+                    except ValueError:
+                        arr = []
+                    hit = (self._match_mongoose_student(arr, s["term"])
+                           if (r or {}).get("status") == 200 else None)
+                    if hit is not None or (r or {}).get("status") == 200:
+                        ids[(course, s["term"])] = hit   # None = not a contact
+            found = [(s, ids.get((course, s["term"]))) for s in group]
+            found = [(s, h) for s, h in found if h and h.get("id")]
+            not_found += len(group) - len(found)
+            if self.interrupted():
+                partial = True
+                break
+            got = self._mongoose_api_many(page, tok, [
+                ("GET", f"/api/students/{h['id']}/history?skip=0&take={int(take)}",
+                 None) for _s, h in found])
+            for (s, h), r in zip(found, got):
+                if (r or {}).get("status") != 200:
+                    continue
+                try:
+                    data = _json.loads(r.get("body") or "{}")
+                except ValueError:
+                    continue
+                msgs = self._norm_mongoose_history(data)
+                threads[s.get("key") or s["term"]] = {
+                    "mid": h.get("id"), "course": course,
+                    "name": " ".join(x for x in (h.get("firstName"),
+                                                 h.get("lastName")) if x),
+                    "opted_out": bool(h.get("optedOut")),
+                    "messages": msgs,
+                    "total": (data.get("meta") or {}).get("total", len(msgs))}
+        return {"ok": True, "threads": threads, "partial": partial,
+                "not_found": not_found}
+
+    # Mongoose's scheduled-message list: GET /api/scheduledmessages/counts
+    # (days of a month that have any) + /messages (one day's). The filter
+    # value isn't known for sure — try these, remember the first that works.
+    _SCHED_FILTERS = ("All", "Mine", "0", "1", "2")
+
+    def _mongoose_scheduled_for(self, page, tok, stu: dict,
+                                days_ahead: int = 45) -> list:
+        """READ-ONLY: this student's upcoming scheduled texts in the current
+        department → [{when, text, staff}] soonest first. The first read each
+        session records the reply SHAPES (no values) to
+        mongoose_scheduled_probe.txt so the parsing can be checked."""
+        items = self._mongoose_scheduled_all(page, tok, days_ahead)
+        mid = str(stu.get("id") or "")
+        cid = str(stu.get("campusStudentId") or "").strip().upper()
+        out, seen = [], set()
+        for it in items:
+            if not self._sched_is_for(it, mid, cid):
+                continue
+            ident = str(it.get("id") or "") or repr(sorted(
+                (k, str(v)) for k, v in it.items()))
+            if ident in seen:
+                continue
+            seen.add(ident)
+            out.append({"when": self._first_str(it, (
+                "scheduledDate", "scheduledDateTime", "scheduledTime",
+                "scheduledFor", "sendDate", "sendAt", "sendTime", "date",
+                "timestamp")),
+                "text": self._first_str(it, ("message", "messageText", "body",
+                                             "text", "content")),
+                "staff": self._first_str(it, ("staffName", "createdByName",
+                                              "createdBy", "senderName"))})
+        out.sort(key=lambda x: x["when"])
+        return out
+
+    @staticmethod
+    def _first_str(d: dict, keys) -> str:
+        for k in keys:
+            v = d.get(k)
+            if v not in (None, "", [], {}):
+                return str(v).strip()
+        return ""
+
+    @staticmethod
+    def _sched_is_for(item, mid: str, cid: str) -> bool:
+        """Does a scheduled-message record name this student (their Mongoose
+        id under a student/contact/recipient key, or their Contact id)?"""
+        def walk(x, keyhint=""):
+            if isinstance(x, dict):
+                return any(walk(v, str(k).lower()) for k, v in x.items())
+            if isinstance(x, list):
+                return any(walk(v, keyhint) for v in x)
+            sv = str(x).strip()
+            if cid and sv.upper() == cid:
+                return True
+            return bool(mid) and sv == mid and any(
+                h in keyhint for h in ("student", "contact", "recipient"))
+        return walk(item)
+
+    def _mongoose_scheduled_all(self, page, tok, days_ahead: int = 45) -> list:
+        """Every upcoming scheduled-message record in the current department
+        (today … +days_ahead), cached ~2 minutes per token."""
+        import json as _json
+        from datetime import date, timedelta
+        cache = self.__dict__.setdefault("_mg_sched_cache", {})
+        hit = cache.get(tok)
+        if hit and time.time() - hit[0] < 120:
+            return hit[1]
+        today = date.today()
+        months = []
+        for i in range(0, days_ahead + 1, 28):
+            d = today + timedelta(days=i)
+            if (d.month, d.year) not in months:
+                months.append((d.month, d.year))
+        end = today + timedelta(days=days_ahead)
+        if (end.month, end.year) not in months:
+            months.append((end.month, end.year))
+        shapes = []
+        filt = getattr(self, "_mg_sched_filter", None)
+        cands = [filt] if filt else list(self._SCHED_FILTERS)
+        days: list = []
+        for f in cands:
+            got = self._mongoose_api_many(page, tok, [
+                ("GET", f"/api/scheduledmessages/counts?scheduledMessageFilter={f}"
+                        f"&month={m}&year={y}", None) for m, y in months])
+            if not all((r or {}).get("status") == 200 for r in got):
+                continue
+            self._mg_sched_filter = f
+            for (m, y), r in zip(months, got):
+                try:
+                    data = _json.loads(r.get("body") or "null")
+                except ValueError:
+                    data = None
+                shapes.append(("counts", data))
+                for dnum in self._sched_days_with_counts(data):
+                    try:
+                        d = date(y, m, dnum)
+                    except ValueError:
+                        continue
+                    if today <= d <= end:
+                        days.append(d)
+            break
+        if not getattr(self, "_mg_sched_filter", None):
+            self._record_sched_shapes(shapes, note="no filter value worked")
+            cache[tok] = (time.time(), [])
+            return []
+        f = self._mg_sched_filter
+        got = self._mongoose_api_many(page, tok, [
+            ("GET", f"/api/scheduledmessages/messages?scheduledMessageFilter={f}"
+                    f"&month={d.month}&year={d.year}&day={d.day}&skip=0&take=200"
+                    "&includeDeletedSmartMessages=false", None)
+            for d in sorted(set(days))])
+        items: list = []
+        for r in got:
+            try:
+                data = _json.loads((r or {}).get("body") or "null")
+            except ValueError:
+                continue
+            shapes.append(("messages", data))
+            items += self._sched_records(data)
+        self._record_sched_shapes(shapes)
+        cache[tok] = (time.time(), items)
+        return items
+
+    @staticmethod
+    def _sched_days_with_counts(data) -> list:
+        """Day-of-month numbers that have scheduled messages, from a counts
+        reply in any of the plausible shapes ({"5": 2}, [{day, count}],
+        [{date: "2026-12-05", count}], {counts: […]})."""
+        out = []
+        if isinstance(data, dict):
+            inner = next((v for k, v in data.items()
+                          if isinstance(v, (list, dict)) and k.lower() in (
+                              "counts", "results", "days", "items", "data")), None)
+            if inner is not None:
+                return BrowserWorker._sched_days_with_counts(inner)
+            for k, v in data.items():
+                if str(k).isdigit() and isinstance(v, (int, float)) and v > 0:
+                    out.append(int(k))
+            return out
+        for e in data if isinstance(data, list) else []:
+            if not isinstance(e, dict):
+                continue
+            n = next((e[k] for k in ("count", "total", "messageCount", "value")
+                      if isinstance(e.get(k), (int, float))), 1)
+            if not n:
+                continue
+            day = e.get("day")
+            if not isinstance(day, int):
+                ds = str(e.get("date") or e.get("day") or "")
+                m = re.match(r"(\d{4})-(\d{2})-(\d{2})", ds)
+                day = int(m.group(3)) if m else None
+            if isinstance(day, int):
+                out.append(day)
+        return out
+
+    @staticmethod
+    def _sched_records(data) -> list:
+        """The message records in a scheduledmessages/messages reply (a bare
+        list, or the first list of dicts under results/items/messages/…)."""
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict)]
+        if isinstance(data, dict):
+            for k in ("results", "items", "messages", "data", "scheduledMessages"):
+                v = data.get(k)
+                if isinstance(v, list):
+                    return [x for x in v if isinstance(x, dict)]
+            for v in data.values():
+                if isinstance(v, list) and v and isinstance(v[0], dict):
+                    return list(v)
+        return []
+
+    def _record_sched_shapes(self, shapes, note: str = "") -> None:
+        """Write the scheduled-message reply SHAPES (field names / types — no
+        values) once per session, for checking the parser."""
+        if getattr(self, "_mg_sched_recorded", False):
+            return
+        self._mg_sched_recorded = True
+        try:
+            from src.config import USER_CONFIG_DIR
+            import json as _json
+            lines = [f"Mongoose scheduled-message shapes (filter="
+                     f"{getattr(self, '_mg_sched_filter', None)!r}) {note}".rstrip()]
+            for kind, data in shapes[:6]:
+                lines.append(f"{kind}: " + _json.dumps(self._json_shape(data)))
+            (USER_CONFIG_DIR / "mongoose_scheduled_probe.txt").write_text(
+                "\n".join(lines) + "\n", encoding="utf-8")
+        except Exception:
+            pass
 
     def _inbox_discovery_auto(self, ctx, contact_ids=None) -> dict:
         """READ-ONLY discovery of how Mongoose loads inbox threads + messages:
