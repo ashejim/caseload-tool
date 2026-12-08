@@ -8535,7 +8535,7 @@ class BrowserWorker:
                 continue
             seen.add(ident)
             out.append({"when": self._first_str(it, (
-                "scheduledDate", "scheduledDateTime", "scheduledTime",
+                "scheduleDate", "scheduledDate", "scheduledDateTime", "scheduledTime",
                 "scheduledFor", "sendDate", "sendAt", "sendTime", "date",
                 "timestamp")),
                 "text": self._first_str(it, ("message", "messageText", "body",
@@ -8571,13 +8571,10 @@ class BrowserWorker:
 
     def _mongoose_scheduled_all(self, page, tok, days_ahead: int = 45) -> list:
         """Every upcoming scheduled-message record in the current department
-        (today … +days_ahead), cached ~2 minutes per token."""
+        (today … +days_ahead). Not cached — a ↻ Refresh must see a text
+        scheduled a moment ago."""
         import json as _json
         from datetime import date, timedelta
-        cache = self.__dict__.setdefault("_mg_sched_cache", {})
-        hit = cache.get(tok)
-        if hit and time.time() - hit[0] < 120:
-            return hit[1]
         today = date.today()
         months = []
         for i in range(0, days_ahead + 1, 28):
@@ -8614,7 +8611,6 @@ class BrowserWorker:
             break
         if not getattr(self, "_mg_sched_filter", None):
             self._record_sched_shapes(shapes, note="no filter value worked")
-            cache[tok] = (time.time(), [])
             return []
         f = self._mg_sched_filter
         got = self._mongoose_api_many(page, tok, [
@@ -8629,9 +8625,10 @@ class BrowserWorker:
             except ValueError:
                 continue
             shapes.append(("messages", data))
-            items += self._sched_records(data)
+            # wasProcessed = already sent (it's in the thread now).
+            items += [x for x in self._sched_records(data)
+                      if not x.get("wasProcessed")]
         self._record_sched_shapes(shapes)
-        cache[tok] = (time.time(), items)
         return items
 
     @staticmethod

@@ -162,6 +162,41 @@ def test_scheduled_for_reads_days_and_records_shapes_only():
     assert "SECRET" not in probe and '"message": "str"' in probe
 
 
+def test_scheduled_refresh_sees_new_text_real_shape():
+    """Mongoose's real reply shape (counts = [{date, count}] per day;
+    messages = {meta, messages:[{messageText, scheduleDate, recipients:[id],
+    wasProcessed}]}). A second read with the SAME token must see a text
+    scheduled since the first (no cache); already-sent ones are left out."""
+    from src import browser_worker as bwm
+    from datetime import date
+    w = object.__new__(bwm.BrowserWorker)
+    w._mg_sched_recorded = True                      # no probe file
+    today = date.today()
+    state = {"msgs": []}
+
+    def many(page, tok, reqs, conc=6):
+        out = []
+        for m, e, _b in reqs:
+            if "counts" in e:
+                out.append({"status": 200, "body": json.dumps(
+                    [{"date": f"{today:%Y-%m-%d}T00:00:00",
+                      "count": len(state["msgs"])}])})
+            else:
+                out.append({"status": 200, "body": json.dumps(
+                    {"meta": {"total": len(state["msgs"])},
+                     "messages": state["msgs"]})})
+        return out
+    w._mongoose_api_many = many
+    assert w._mongoose_scheduled_for(None, "tok", {"id": 55}) == []
+    state["msgs"] = [
+        {"id": 1, "messageText": "TEST", "scheduleDate": "2099-01-01T10:00:00",
+         "recipients": [55], "wasProcessed": False, "staffId": 3},
+        {"id": 2, "messageText": "sent already", "scheduleDate": "2099-01-01T09:00",
+         "recipients": [55], "wasProcessed": True}]
+    got = w._mongoose_scheduled_for(None, "tok", {"id": 55})
+    assert got == [{"when": "2099-01-01T10:00:00", "text": "TEST", "staff": ""}]
+
+
 def test_texts_seen_store():
     from src import history
     db = Path(tempfile.mkdtemp()) / "h.db"

@@ -6388,8 +6388,8 @@ class CaseloadPanel:
             if problem:
                 txt.insert("end", f"⚠ {problem}\n", ("err",))
         for m in sched:
-            txt.insert("end", f"⏰ Scheduled — {m.get('staff') or 'Staff'}\n",
-                       ("hdr",))
+            who = f" — {m['staff']}" if m.get("staff") else ""
+            txt.insert("end", f"⏰ Scheduled{who}\n", ("hdr",))
             when = fmt_note_date(m.get("when", "")) or m.get("when", "")
             if when:
                 txt.insert("end", f"sends {when}\n", ("meta",))
