@@ -7588,6 +7588,7 @@ class CaseloadPanel:
     _VIEW_LIVE = "◀ Live caseload"
     _VIEW_COHORT = "👥 Course cohort…"
     _VIEW_TEXTS = "💬 Texts"
+    _VIEW_TEXT_NOTIFY = "🔔 Text notifications…"
 
     def _load_views(self) -> list:
         import json
@@ -7667,8 +7668,10 @@ class CaseloadPanel:
         values = []
         if archived or offcl or cohort or texts:
             values.append(self._VIEW_LIVE)          # way back to the live caseload
-        values += names + [self._VIEW_TEXTS, self._VIEW_COHORT,
-                           self._VIEW_ARCHIVED, self._VIEW_SAVE]
+        values += names + [self._VIEW_TEXTS]
+        if texts:
+            values.append(self._VIEW_TEXT_NOTIFY)
+        values += [self._VIEW_COHORT, self._VIEW_ARCHIVED, self._VIEW_SAVE]
         if names:
             values.append(self._VIEW_MANAGE)
         self.view_menu.configure(values=values)
@@ -7697,6 +7700,10 @@ class CaseloadPanel:
             self._exit_texts_mode(repopulate=repopulate)
 
     def _on_view_select(self, choice: str) -> None:
+        if choice == self._VIEW_TEXT_NOTIFY:
+            self._refresh_view_menu()          # keep showing 💬 Texts
+            self.app._text_notify_dialog()
+            return
         if choice == self._VIEW_TEXTS:
             if getattr(self, "_texts_mode", False):
                 self.app._start_text_scan(manual=True)   # re-pick = refresh
@@ -18616,6 +18623,8 @@ class App:
             th = threads[key]
             self._append_log(f"💬 New text from {row.get('Name') or th.get('name') or 'a student'}"
                              f" ({th.get('course') or '?'}) — open 💬 Texts.")
+        if arrived:
+            self._notify_new_texts(arrived)
         n = sum(1 for th in threads.values() if th.get("messages"))
         if manual or first:
             mine = sum(1 for k, th in threads.items() if th.get("messages")
@@ -18636,6 +18645,202 @@ class App:
                                  "scanned): " + ", ".join(parts))
         try:
             self.caseload_panel.refresh_texts_rows()
+        except Exception:
+            pass
+
+    def _notify_new_texts(self, keys: list) -> None:
+        """Popup (+ sound) for newly arrived texts that match the notification
+        settings (my caseload / chosen team CIs / courses)."""
+        from src import texts_view
+        st = self.settings
+        rows = {r["_texts_key"]: r for r in self._texts_view_rows()}
+        hits = [rows[k] for k in keys if k in rows and texts_view.should_notify(
+            rows[k], st.texts_notify_mine, st.texts_notify_team,
+            st.texts_notify_courses)]
+        if not hits:
+            return
+        if st.texts_notify_sound:
+            try:
+                import winsound
+                winsound.MessageBeep(winsound.MB_ICONASTERISK)
+            except Exception:
+                pass
+        self._show_text_toast(hits)
+
+    def _show_text_toast(self, rows: list) -> None:
+        """A small always-on-top card in the screen's bottom-right corner:
+        who texted + a preview. Click a line → that student in 💬 Texts.
+        Closes itself after 20 s (or ✕)."""
+        old = self.__dict__.get("_text_toast")
+        try:
+            if old is not None and old.winfo_exists():
+                old.destroy()
+        except Exception:
+            pass
+        t = ctk.CTkToplevel(self.root)
+        self._text_toast = t
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        box = ctk.CTkFrame(t, corner_radius=8, border_width=1)
+        box.pack(fill="both", expand=True)
+        head = ctk.CTkFrame(box, fg_color="transparent")
+        head.pack(fill="x", padx=10, pady=(8, 2))
+        ctk.CTkLabel(head, text=f"💬 {len(rows)} new text"
+                     + ("s" if len(rows) != 1 else ""),
+                     font=ctk.CTkFont(weight="bold")).pack(side="left")
+        ctk.CTkButton(head, text="✕", width=26, height=22,
+                      **SECONDARY_BTN_KWARGS,
+                      command=t.destroy).pack(side="right")
+        for r in rows[:4]:
+            line = ctk.CTkLabel(
+                box, anchor="w", justify="left", wraplength=300, cursor="hand2",
+                text=f"{r.get('Name') or 'A student'} ({r.get('CourseCode') or '?'}"
+                     f"{', ' + r['CI'] if r.get('Source') != 'Mine' and r.get('CI') else ''})"
+                     f"\n{r.get('Preview') or ''}")
+            line.pack(fill="x", padx=12, pady=3)
+            line.bind("<Button-1>", lambda e, k=r["_texts_key"]: (
+                t.destroy(), self._open_text_from_toast(k)))
+        if len(rows) > 4:
+            ctk.CTkLabel(box, text=f"+ {len(rows) - 4} more in 💬 Texts",
+                         text_color=("gray35", "gray70")).pack(
+                anchor="w", padx=12, pady=(0, 6))
+        t.update_idletasks()
+        w, h = max(t.winfo_reqwidth(), 320), t.winfo_reqheight()
+        x = t.winfo_screenwidth() - w - 16
+        y = t.winfo_screenheight() - h - 64          # above the taskbar
+        t.geometry(f"{w}x{h}+{x}+{y}")
+        t.after(20_000, lambda: t.winfo_exists() and t.destroy())
+
+    def _open_text_from_toast(self, key: str) -> None:
+        """Bring the app forward on 💬 Texts with that student selected."""
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except Exception:
+            pass
+        p = self.caseload_panel
+        if p is None:
+            return
+        if not getattr(p, "_texts_mode", False):
+            p._enter_texts_mode()
+        else:
+            p.refresh_texts_rows()
+        for iid in p.tree.get_children():
+            tr = p._texts_row_for(p._row_by_iid.get(iid))
+            if tr is not None and tr.get("_texts_key") == key:
+                p.tree.focus(iid)
+                p.tree.selection_set(iid)
+                p.tree.see(iid)
+                break
+
+    def _text_notify_dialog(self) -> None:
+        """🔔 Text notifications: which new texts pop up — my caseload,
+        team students (all CIs or chosen ones), which courses, sound, and how
+        often texts are re-checked."""
+        import json
+        from src import texts_view
+        st = self.settings
+        cohort = (self.__dict__.get("_texts_cohort_cache") or ((), 0, []))[2]
+        cis = sorted({str(r.get("CourseMentor") or "").strip() for r in cohort}
+                     - {""})
+        courses = sorted({texts_view._course(r) for r in
+                          list(self._caseload_rows or []) + list(cohort)} - {""})
+        team = (st.texts_notify_team or "").strip()
+        chosen_cis = set(texts_view._json_list(team)) if team not in ("", "*") else set()
+        chosen_courses = set(texts_view._json_list(st.texts_notify_courses))
+        d = ctk.CTkToplevel(self.root)
+        d.title("Text notifications")
+        d.attributes("-topmost", True)
+        d.resizable(False, False)
+        r = 0
+
+        def head(text):
+            nonlocal r
+            ctk.CTkLabel(d, text=text, anchor="w",
+                         font=ctk.CTkFont(weight="bold")).grid(
+                row=r, column=0, columnspan=2, sticky="w", padx=14, pady=(10, 2))
+            r += 1
+        head("Pop up when a new text arrives from:")
+        mine_v = ctk.BooleanVar(value=bool(st.texts_notify_mine))
+        ctk.CTkCheckBox(d, text="My caseload students", variable=mine_v).grid(
+            row=r, column=0, columnspan=2, sticky="w", padx=20, pady=2)
+        r += 1
+        team_v = ctk.StringVar(value="none" if not team else
+                               ("all" if team == "*" else "some"))
+        for val, label in (("none", "Team students: no"),
+                           ("all", "Team students: every CI"),
+                           ("some", "Team students: only these CIs ↓")):
+            ctk.CTkRadioButton(d, text=label, variable=team_v, value=val).grid(
+                row=r, column=0, columnspan=2, sticky="w", padx=20, pady=2)
+            r += 1
+        ci_vars = {}
+        if cis:
+            fr = ctk.CTkScrollableFrame(d, width=300, height=min(140, 26 * len(cis)))
+            fr.grid(row=r, column=0, columnspan=2, sticky="w", padx=36, pady=2)
+            for c in cis:
+                ci_vars[c] = ctk.BooleanVar(value=c in chosen_cis)
+                ctk.CTkCheckBox(fr, text=c, variable=ci_vars[c],
+                                command=lambda: team_v.set("some")).pack(
+                    anchor="w", pady=1)
+            r += 1
+        else:
+            ctk.CTkLabel(d, text="(pick courses in 👥 Course cohort to list "
+                                 "their CIs here)",
+                         text_color=("gray35", "gray70")).grid(
+                row=r, column=0, columnspan=2, sticky="w", padx=36)
+            r += 1
+        head("Courses (none ticked = all):")
+        course_vars = {}
+        cf = ctk.CTkFrame(d, fg_color="transparent")
+        cf.grid(row=r, column=0, columnspan=2, sticky="w", padx=20)
+        for i, c in enumerate(courses):
+            course_vars[c] = ctk.BooleanVar(value=c in chosen_courses)
+            ctk.CTkCheckBox(cf, text=c, variable=course_vars[c], width=80).grid(
+                row=i // 4, column=i % 4, sticky="w", padx=2, pady=2)
+        r += 1
+        sound_v = ctk.BooleanVar(value=bool(st.texts_notify_sound))
+        ctk.CTkCheckBox(d, text="Play a sound", variable=sound_v).grid(
+            row=r, column=0, columnspan=2, sticky="w", padx=20, pady=(10, 2))
+        r += 1
+        ctk.CTkLabel(d, text="Check for new texts every (minutes, 0 = off):",
+                     anchor="w").grid(row=r, column=0, sticky="w", padx=20,
+                                      pady=(6, 2))
+        mins_v = ctk.StringVar(value=str(st.texts_scan_minutes))
+        ctk.CTkEntry(d, textvariable=mins_v, width=50).grid(
+            row=r, column=1, sticky="w", padx=(4, 14), pady=(6, 2))
+        r += 1
+
+        def save():
+            st.texts_notify_mine = bool(mine_v.get())
+            mode = team_v.get()
+            picked = [c for c, v in ci_vars.items() if v.get()]
+            st.texts_notify_team = ("" if mode == "none" else "*" if mode == "all"
+                                    else (json.dumps(picked) if picked else ""))
+            picked_c = [c for c, v in course_vars.items() if v.get()]
+            st.texts_notify_courses = json.dumps(picked_c) if picked_c else ""
+            st.texts_notify_sound = bool(sound_v.get())
+            try:
+                st.texts_scan_minutes = max(0, int(mins_v.get().strip() or 0))
+            except ValueError:
+                pass
+            save_settings(st)
+            d.destroy()
+            self._append_log("🔔 Text notifications saved.")
+        bar = ctk.CTkFrame(d, fg_color="transparent")
+        bar.grid(row=r, column=0, columnspan=2, sticky="e", padx=14, pady=12)
+        ctk.CTkButton(bar, text="Test popup", width=90, **SECONDARY_BTN_KWARGS,
+                      command=lambda: self._show_text_toast([{
+                          "Name": "Sample Student", "CourseCode": "C949",
+                          "Source": "Mine", "Preview": "This is what a new "
+                          "text looks like.", "_texts_key": ""}])).pack(
+            side="left", padx=4)
+        ctk.CTkButton(bar, text="Save", width=80, command=save).pack(
+            side="left", padx=4)
+        ctk.CTkButton(bar, text="Cancel", width=80, **SECONDARY_BTN_KWARGS,
+                      command=d.destroy).pack(side="left", padx=4)
+        try:
+            _fit_dialog_to_content(d, near_mouse=True)
         except Exception:
             pass
 

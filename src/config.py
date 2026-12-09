@@ -441,6 +441,13 @@ class Settings:
     # 💬 Texts: re-read recent Mongoose texts for the caseload (+ the chosen
     # cohort courses) in the background every N minutes (0 = only on demand).
     texts_scan_minutes: int = 10
+    # 💬 Text notifications (popup + sound) for texts that arrive while the app
+    # runs: my caseload students; team students — "" none, "*" all CIs, or a
+    # JSON list of CI names; courses — JSON list ("" = every course).
+    texts_notify_mine: bool = True
+    texts_notify_team: str = ""
+    texts_notify_courses: str = ""
+    texts_notify_sound: bool = True
     # Extra caseload columns shown in the Learner360 student panel (JSON list
     # of column keys), chosen with the panel's ⚙ Fields picker.
     l360_panel_fields: str = ""

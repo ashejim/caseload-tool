@@ -108,3 +108,30 @@ def build_rows(threads: dict, src_by_key: dict, seen: Optional[dict] = None,
         })
     out.sort(key=lambda r: r["_last_ts"], reverse=True)
     return out
+
+
+def _json_list(raw) -> list:
+    import json
+    try:
+        v = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
+def should_notify(row: dict, mine: bool, team: str, courses: str) -> bool:
+    """Does a new text on this Texts row match the notification settings?
+    ``mine``: my caseload students. ``team``: "" none, "*" every CI, or a JSON
+    list of CI names. ``courses``: JSON list of course codes ("" = all)."""
+    allowed = {c.upper() for c in _json_list(courses)}
+    if allowed and str(row.get("CourseCode") or "").upper() not in allowed:
+        return False
+    if row.get("Source") == SOURCE_MINE:
+        return bool(mine)
+    team = (team or "").strip()
+    if not team:
+        return False
+    if team == "*":
+        return True
+    cis = {c.strip().lower() for c in _json_list(team)}
+    return str(row.get("CI") or "").strip().lower() in cis

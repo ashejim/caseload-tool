@@ -197,6 +197,56 @@ def test_scheduled_refresh_sees_new_text_real_shape():
     assert got == [{"when": "2099-01-01T10:00:00", "text": "TEST", "staff": ""}]
 
 
+def test_should_notify_levels():
+    from src import texts_view as tv
+    mine = {"Source": "Mine", "CI": "me", "CourseCode": "C949"}
+    bob = {"Source": "Team", "CI": "Bob Branch", "CourseCode": "C949"}
+    sue = {"Source": "Team", "CI": "Sue Park", "CourseCode": "C950"}
+    assert tv.should_notify(mine, True, "", "")
+    assert not tv.should_notify(mine, False, "*", "")
+    assert not tv.should_notify(bob, True, "", "")              # team off
+    assert tv.should_notify(bob, True, "*", "")                 # every CI
+    only_bob = json.dumps(["bob branch"])
+    assert tv.should_notify(bob, False, only_bob, "")
+    assert not tv.should_notify(sue, False, only_bob, "")
+    c949 = json.dumps(["C949"])
+    assert not tv.should_notify(sue, True, "*", c949)           # course filter
+    assert tv.should_notify(mine, True, "", c949)
+
+
+def test_scheduled_staff_name_from_staff_list():
+    from src import browser_worker as bwm
+    w = object.__new__(bwm.BrowserWorker)
+    w._mongoose_scheduled_all = lambda page, tok, days: [
+        {"id": 1, "messageText": "TEST", "scheduleDate": "2099-01-01T10:00:00",
+         "recipients": [55], "staffId": 3}]
+    calls = []
+
+    def api(page, tok, method, ep, body=None):
+        calls.append((method, ep))
+        return {"status": 200, "body": json.dumps(
+            [{"id": 3, "displayName": "Jim Ashe"}, {"id": 4, "firstName": "Bob",
+                                                    "lastName": "Branch"}])}
+    w._mongoose_api = api
+    got = w._mongoose_scheduled_for(None, "tok", {"id": 55})
+    assert got[0]["staff"] == "Jim Ashe"
+    w._mongoose_scheduled_for(None, "tok", {"id": 55})
+    assert calls == [("GET", "/api/staff?includeDeleted=true")]   # cached
+
+
+def test_discovery_records_request_body_shape_and_id_relation():
+    from src import browser_worker as bwm
+    sink = [{"kind": "req", "method": "POST",
+             "url": "https://sms-api.mongooseresearch.com/api/groupaccounts/3088/read",
+             "page": "https://sms.mongooseresearch.com/shared/3088/inbox/551",
+             "post_data": json.dumps({"studentIds": [551], "note": "SECRET"})}]
+    lines = "\n".join(bwm.BrowserWorker._request_body_lines(sink))
+    assert "REQ POST /api/groupaccounts/{id}/read" in lines
+    assert '"studentIds": ["int", "len=1"]' in lines and "SECRET" not in lines
+    assert "path id #1 = the page's id" in lines
+    assert "a body value = the page's id" in lines
+
+
 def test_texts_seen_store():
     from src import history
     db = Path(tempfile.mkdtemp()) / "h.db"

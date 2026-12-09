@@ -7925,6 +7925,10 @@ class BrowserWorker:
                     "url": (req.url or ""), "rtype": (req.resource_type or ""),
                     "headers": h, "post_data": (req.post_data or "")[:4000],
                 })
+                try:
+                    sink[-1]["page"] = req.frame.url or ""
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -8533,6 +8537,7 @@ class BrowserWorker:
         session records the reply SHAPES (no values) to
         mongoose_scheduled_probe.txt so the parsing can be checked."""
         items = self._mongoose_scheduled_all(page, tok, days_ahead)
+        names = self._mongoose_staff_names(page, tok) if items else {}
         mid = str(stu.get("id") or "")
         cid = str(stu.get("campusStudentId") or "").strip().upper()
         out, seen = [], set()
@@ -8551,8 +8556,32 @@ class BrowserWorker:
                 "text": self._first_str(it, ("message", "messageText", "body",
                                              "text", "content")),
                 "staff": self._first_str(it, ("staffName", "createdByName",
-                                              "createdBy", "senderName"))})
+                                              "createdBy", "senderName"))
+                or names.get(str(it.get("staffId") or ""), "")})
         out.sort(key=lambda x: x["when"])
+        return out
+
+    def _mongoose_staff_names(self, page, tok) -> dict:
+        """{staff id (str): display name} from GET /api/staff (cached for the
+        session; scheduled texts carry only a staffId)."""
+        import json as _json
+        cached = self.__dict__.get("_mg_staff_names")
+        if cached:
+            return cached
+        try:
+            r = self._mongoose_api(page, tok, "GET", "/api/staff?includeDeleted=true")
+            arr = _json.loads(r.get("body") or "[]") if r.get("status") == 200 else []
+        except Exception:
+            arr = []
+        out = {}
+        for st in arr if isinstance(arr, list) else []:
+            if isinstance(st, dict) and st.get("id") is not None:
+                nm = (str(st.get("displayName") or "").strip() or " ".join(
+                    x for x in (st.get("firstName"), st.get("lastName")) if x))
+                if nm:
+                    out[str(st["id"])] = nm
+        if out:
+            self._mg_staff_names = out
         return out
 
     @staticmethod
@@ -8905,6 +8934,7 @@ class BrowserWorker:
                 except Exception:
                     e["shape"] = "(not JSON / unreadable)"
         lines = ["Mongoose API endpoints seen (shapes only — no values):", ""]
+        lines += self._request_body_lines(sink)
         for (method, path), e in seen.items():
             lines += [f"{method} {path}  -> {e['status']}  x{e['n']}",
                       "  " + _json.dumps(e["shape"])[:6000], ""]
@@ -8922,6 +8952,50 @@ class BrowserWorker:
             f"{m} {p} -> {e['status']} x{e['n']}" for (m, p), e in seen.items()]
             + [f"WS {d} {h} {t or typ} x{e['n']}"
                for (d, h, typ, t), e in ws_seen.items()]}
+
+    @classmethod
+    def _request_body_lines(cls, sink: list) -> list:
+        """Non-GET sms-api requests: masked path, request-body SHAPE, and how
+        the path id relates to the page (e.g. it's the /shared/<id>/inbox
+        being viewed) and to the body — no values written."""
+        import json as _json
+        from urllib.parse import urlsplit
+        out, done = [], set()
+        for rec in sink:
+            if rec.get("kind") != "req" or (rec.get("method") or "GET").upper() == "GET":
+                continue
+            u = rec.get("url") or ""
+            if not urlsplit(u).netloc.startswith("sms-api."):
+                continue
+            path = cls._mask_path(u)
+            ids = re.findall(r"/(\d+)(?=/|$|\?)", urlsplit(u).path)
+            page_ids = re.findall(r"/(\d+)(?=/|$)", urlsplit(rec.get("page") or "").path)
+            raw = rec.get("post_data") or ""
+            try:
+                body = _json.loads(raw) if raw else None
+            except ValueError:
+                body = "(not JSON)"
+            flat = _json.dumps(body) if body is not None else ""
+            rel = []
+            for i, v in enumerate(ids):
+                if v in page_ids:
+                    rel.append(f"path id #{i + 1} = the page's id "
+                               f"({cls._mask_path(rec.get('page') or '')})")
+                if v and re.search(r"(?<!\d)" + v + r"(?!\d)", flat):
+                    rel.append(f"path id #{i + 1} also in body")
+            for v in re.findall(r"(?<![\d.])(\d{3,})(?![\d.])", flat):
+                if v in page_ids:
+                    rel.append("a body value = the page's id")
+                    break
+            key = (rec.get("method"), path, _json.dumps(cls._json_shape(body)))
+            if key in done:
+                continue
+            done.add(key)
+            out += [f"REQ {rec.get('method')} {path}  body: "
+                    + (_json.dumps(cls._json_shape(body)) if body is not None
+                       else "(empty)"),
+                    "  " + ("; ".join(dict.fromkeys(rel)) or "no id relations"), ""]
+        return (["Request bodies (non-GET, shapes only):", ""] + out + [""]) if out else []
 
     def _dump_text_capture_persistent(self, needle: str) -> dict:
         """Write the armed capture's recording to text_send_probe.txt, flagging
