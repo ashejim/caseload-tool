@@ -176,3 +176,4 @@ learner360_watch.json
 
 # Private design notes (not for the public repo — e.g. plans touching WGU apps).
 docs_private/
+mongoose_scheduled_probe.txt
