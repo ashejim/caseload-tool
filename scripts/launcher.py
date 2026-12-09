@@ -6363,6 +6363,21 @@ class CaseloadPanel:
         link("💬 Reply", "lnk_reply", lambda: self.app._compose_single_text(row))
         txt.insert("end", "    ", ("meta",))
         link("↻ Refresh", "lnk_refresh", lambda: self.app._load_texts(row, self))
+        tr = self._texts_row_for(row) if getattr(self, "_texts_mode", False) else None
+        if tr is not None and tr.get("New"):
+            txt.insert("end", "    ", ("meta",))
+
+            def _read():
+                self._mark_text_read(row)
+                try:
+                    a, b = txt.tag_ranges("lnk_read")
+                    txt.configure(state="normal")
+                    txt.delete(a, b)
+                    txt.insert(a, "✓ read", ("meta",))
+                    txt.configure(state="disabled")
+                except Exception:
+                    pass
+            link("✓ Mark read", "lnk_read", _read)
         if stu.get("opted_out"):
             txt.insert("end", "    ⚠ opted out of texts", ("err",))
         txt.insert("end", "\n", ("meta",))
@@ -7885,7 +7900,8 @@ class CaseloadPanel:
 
     def _show_cached_texts(self, src_row: dict) -> None:
         """Texts mode: show the selected student's thread from the scan cache
-        right away (↻ Refresh in it re-reads Mongoose), and mark it seen."""
+        right away (↻ Refresh in it re-reads Mongoose). Looking doesn't mark
+        it read — the thread's ✓ Mark read link does."""
         tr = self._texts_row_for(src_row)
         if tr is None:
             return
@@ -7894,9 +7910,15 @@ class CaseloadPanel:
             "ok": True, "messages": th.get("messages") or [],
             "total": th.get("total"), "scheduled": th.get("scheduled"),
             "student": {"opted_out": th.get("opted_out")}}, src_row)
+
+    def _mark_text_read(self, src_row: dict) -> None:
+        """✓ Mark read (an explicit action): clear the student's ● New."""
+        tr = self._texts_row_for(src_row)
+        if tr is None:
+            return
+        self.app._mark_texts_seen(tr["_texts_key"], tr.get("_last_in", ""))
         if tr.get("New"):
             tr["New"] = ""
-            self.app._mark_texts_seen(tr["_texts_key"], tr.get("_last_in", ""))
             for iid, r in self._row_by_iid.items():
                 if r is src_row:
                     try:
@@ -18643,6 +18665,9 @@ class App:
             if parts:
                 self._append_log("   by course (with texts / in Mongoose / "
                                  "scanned): " + ", ".join(parts))
+            fm = texts_view.timestamp_formats(threads)
+            if fm:
+                self._append_log("   timestamp formats: " + fm)
         try:
             self.caseload_panel.refresh_texts_rows()
         except Exception:
@@ -18898,10 +18923,12 @@ class App:
                               total=res.get("total"),
                               scheduled=res.get("scheduled") or [])
                 msgs = res.get("messages") or []
-                last_in = max((m["when"] for m in msgs
-                               if m.get("direction", "").startswith("in")),
-                              default="")
-                self._mark_texts_seen(term, last_in)
+                if th is not None:
+                    # the list's Reply / Last text follow the fresh thread
+                    try:
+                        self.caseload_panel.refresh_texts_rows()
+                    except Exception:
+                        pass
                 sched = res.get("scheduled") or []
                 self._append_log(
                     f"Texts for {label}: {len(msgs)} message(s) from Mongoose"

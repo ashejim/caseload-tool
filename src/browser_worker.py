@@ -8411,7 +8411,8 @@ class BrowserWorker:
                 "error": str(m.get("error") or "").strip(),
                 "cancelled": str(m.get("cancelled") or "").strip(),
             })
-        msgs.sort(key=lambda x: x["when"])
+        from src.texts_view import ts_key
+        msgs.sort(key=lambda x: ts_key(x["when"]))
         return msgs
 
     def _mongoose_api_many(self, page, tok, reqs: list, conc: int = 6) -> list:

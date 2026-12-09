@@ -247,6 +247,54 @@ def test_discovery_records_request_body_shape_and_id_relation():
     assert "a body value = the page's id" in lines
 
 
+def test_needs_reply_with_mixed_timestamp_formats():
+    """A space-separated timestamp must not lose to a 'T' one just by
+    character order; offsets are converted to UTC."""
+    from src import texts_view as tv
+    msgs = [_msg("2026-12-08T09:00:00", "incoming"),
+            _msg("2026-12-08 10:00:00.1234567", "outgoing", staff="Bob")]
+    assert not tv.needs_reply(msgs)
+    assert tv.ts_key("2026-12-08T17:00:00-07:00") == tv.ts_key("2026-12-09T00:00:00Z")
+    assert tv.summarize(msgs)["last"]["staff"] == "Bob"
+    fm = tv.timestamp_formats({"k": {"messages": msgs}})
+    assert "incoming 9999-99-99T99:99:99 ×1" in fm and "2026" not in fm
+
+
+def test_viewing_does_not_clear_new_only_mark_read_does():
+    import tkinter as tk
+    from scripts import launcher
+    from src import texts_view as tv
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        p = object.__new__(launcher.CaseloadPanel)
+        box = tk.Text(root)
+        p._ensure_notes_text = lambda: box
+        p.notes_title = types.SimpleNamespace(configure=lambda **k: None)
+        for n in ("_size_notes_text", "_hide_notes_filterbar", "_hide_load_all_btn",
+                  "_scroll_to_notes"):
+            setattr(p, n, lambda: None)
+        p.tree = types.SimpleNamespace(__getitem__=lambda *a: ())
+        p._row_by_iid = {}
+        src = {"StudentID": "1", "Name": "Ann Lee"}
+        th = {"messages": [_msg("2026-12-02T10:00:00", "incoming")]}
+        seen_calls = []
+        p.app = types.SimpleNamespace(
+            _texts_threads={"k": th}, _compose_single_text=lambda r: None,
+            _load_texts=lambda r, panel: None,
+            _mark_texts_seen=lambda k, ts: seen_calls.append((k, ts)))
+        p._texts_mode = True
+        p._texts_rows = tv.build_rows({"k": th}, {"k": (src, "Mine")})
+        p._show_cached_texts(src)
+        assert p._texts_rows[0]["New"] == tv.NEW_MARK and seen_calls == []
+        assert "✓ Mark read" in box.get("1.0", "end")
+        p._mark_text_read(src)
+        assert p._texts_rows[0]["New"] == "" and seen_calls == [
+            ("k", "2026-12-02T10:00:00")]
+    finally:
+        root.destroy()
+
+
 def test_texts_seen_store():
     from src import history
     db = Path(tempfile.mkdtemp()) / "h.db"

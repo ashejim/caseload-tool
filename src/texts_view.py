@@ -50,15 +50,56 @@ def scan_targets(caseload_rows: list, cohort_rows: list,
     return students, src
 
 
+def ts_key(when: str) -> str:
+    """A comparable key for a Mongoose timestamp whatever its format — 'T' or
+    space, with/without fractional seconds, 'Z' or ±hh:mm (converted to UTC).
+    Unparseable values compare as-is."""
+    import re
+    from datetime import datetime, timedelta
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})"
+                 r"(?:\.(\d+))?)?\s*(Z|[+-]\d{2}:?\d{2})?", str(when or ""))
+    if not m:
+        return str(when or "")
+    y, mo, d, h, mi, sec, frac, tz = m.groups()
+    dt = datetime(int(y), int(mo), int(d), int(h), int(mi), int(sec or 0),
+                  int((frac or "0")[:6].ljust(6, "0")))
+    if tz and tz != "Z":
+        sign = 1 if tz[0] == "+" else -1
+        hh, mm = int(tz[1:3]), int(tz[-2:])
+        dt -= sign * timedelta(hours=hh, minutes=mm)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")
+
+
 def summarize(messages: list) -> dict:
-    """{last_in, last_out, last} from a normalized thread (oldest → newest)."""
-    last_in = max((m["when"] for m in messages
-                   if str(m.get("direction", "")).startswith("in")), default="")
-    last_out = max((m["when"] for m in messages
-                    if not str(m.get("direction", "")).startswith("in")),
-                   default="")
-    return {"last_in": last_in, "last_out": last_out,
-            "last": messages[-1] if messages else None}
+    """{last_in, last_out, last} from a normalized thread (oldest → newest);
+    last_in / last_out are the raw timestamps of the newest of each."""
+    ins = [m for m in messages if str(m.get("direction", "")).startswith("in")]
+    outs = [m for m in messages if not str(m.get("direction", "")).startswith("in")]
+    newest = (lambda ms: max(ms, key=lambda m: ts_key(m["when"]))["when"]
+              if ms else "")
+    last = max(messages, key=lambda m: ts_key(m["when"])) if messages else None
+    return {"last_in": newest(ins), "last_out": newest(outs), "last": last}
+
+
+def needs_reply(messages: list) -> bool:
+    """The student's newest text is newer than the newest outgoing one."""
+    sm = summarize(messages)
+    return bool(sm["last_in"]) and ts_key(sm["last_in"]) > ts_key(sm["last_out"])
+
+
+def timestamp_formats(threads: dict) -> str:
+    """Digits-masked timestamp formats by direction across the scan
+    ('incoming 9999-99-99T99:99:99Z ×12; …') — diagnostics, no values."""
+    import re
+    from collections import Counter
+    c: Counter = Counter()
+    for th in (threads or {}).values():
+        for m in th.get("messages") or []:
+            d = "incoming" if str(m.get("direction", "")).startswith("in") \
+                else (str(m.get("direction") or "?") or "?")
+            c[(d, re.sub(r"\d", "9", str(m.get("when") or "")))] += 1
+    return "; ".join(f"{d} {f or '(blank)'} ×{n}"
+                     for (d, f), n in c.most_common(8))
 
 
 def _short_ts(ts: str) -> str:
@@ -95,8 +136,8 @@ def build_rows(threads: dict, src_by_key: dict, seen: Optional[dict] = None,
             "CourseCode": th.get("course") or _course(row),
             "CI": ci,
             "Source": source,
-            "Reply": NEEDS_REPLY if sm["last_in"] > sm["last_out"] else "",
-            "New": NEW_MARK if sm["last_in"] and sm["last_in"] > str(
+            "Reply": NEEDS_REPLY if needs_reply(msgs) else "",
+            "New": NEW_MARK if sm["last_in"] and ts_key(sm["last_in"]) > ts_key(
                 seen.get(key) or "") else "",
             "Last text": _short_ts(last.get("when")),
             "From": name if inbound else (last.get("staff") or "Staff"),
@@ -104,7 +145,7 @@ def build_rows(threads: dict, src_by_key: dict, seen: Optional[dict] = None,
             "_texts_src": row,
             "_texts_key": key,
             "_last_in": sm["last_in"],
-            "_last_ts": str(last.get("when") or ""),
+            "_last_ts": ts_key(last.get("when") or ""),
         })
     out.sort(key=lambda r: r["_last_ts"], reverse=True)
     return out
