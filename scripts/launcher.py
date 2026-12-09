@@ -13957,10 +13957,11 @@ class App:
             def show():
                 if res and res.get("armed") and purpose == "inbox":
                     self._append_log(
-                        "🎯 Inbox discovery armed on the Mongoose tab. Just BROWSE "
-                        "(open inboxes, threads, filters, search) — no need to "
-                        "send anything. Then type 'inboxdiscover: stop'.",
-                        success=True)
+                        "🎯 Inbox discovery armed — opening the shared inbox in "
+                        "the app's Mongoose window. Click one or two UNREAD "
+                        "conversations THERE (don't reply), then type "
+                        "'inboxdiscover: stop'.", success=True)
+                    self.worker.submit_show_mongoose_inbox(lambda r: None)
                 elif res and res.get("armed"):
                     self._append_log(
                         "🎯 Text-send capture ARMED on the Mongoose tab. Now send "

@@ -480,6 +480,11 @@ class BrowserWorker:
         AND manual sends) for the text-send API discovery."""
         self.q.put(("ARM_TEXT_CAPTURE", on_done))
 
+    def submit_show_mongoose_inbox(self, on_done: Callable[[dict], None]) -> None:
+        """Bring the app's Mongoose window forward on the current department's
+        shared inbox (for a capture the user does by hand). Read-only."""
+        self.q.put(("SHOW_MONGOOSE_INBOX", on_done))
+
     def submit_mongoose_thread(self, term: str, course: str,
                                on_done: Callable[[dict], None],
                                take: int = 50) -> None:
@@ -1478,6 +1483,15 @@ class BrowserWorker:
             res = {}
             try:
                 res = self._arm_text_capture_persistent(ctx)
+            finally:
+                on_done(res)
+        elif cmd[0] == "SHOW_MONGOOSE_INBOX":
+            _, on_done = cmd
+            res = {}
+            try:
+                res = self._show_mongoose_inbox(ctx)
+            except Exception as e:
+                res = {"error": str(e)}
             finally:
                 on_done(res)
         elif cmd[0] == "MONGOOSE_TEXT_SCAN":
@@ -8444,6 +8458,36 @@ class BrowserWorker:
                 await Promise.all(Array.from({length: Math.min(conc, reqs.length)}, one));
                 return out;
             }""", [[[m, e, b] for m, e, b in reqs], tok, int(conc)])
+
+    def _show_mongoose_inbox(self, ctx) -> dict:
+        """Open the current department's shared inbox (/shared/<group account
+        id>/inbox) in the app's Mongoose tab and pull that window forward."""
+        import json as _json
+        page = self._mongoose_page(ctx)
+        if page is None:
+            return {"error": "Mongoose isn't open — click 🐭 Mongoose first."}
+        tok = (self._mongoose_token or {}).get("token")
+        gid = None
+        if tok:
+            try:
+                arr = _json.loads(self._mongoose_api(
+                    page, tok, "GET", "/api/groupaccounts").get("body") or "[]")
+                gid = next((g.get("id") for g in arr if isinstance(g, dict)), None)
+            except Exception:
+                gid = None
+        if gid is not None:
+            try:
+                page.goto(f"https://sms.mongooseresearch.com/shared/{gid}/inbox",
+                          wait_until="domcontentloaded", timeout=30000)
+            except Exception:
+                pass
+        self._restore_browser_window()
+        try:
+            page.bring_to_front()
+        except Exception:
+            pass
+        self._bring_browser_forward(page)
+        return {"ok": True, "inbox": gid is not None}
 
     def _mongoose_text_scan(self, ctx, students: list, take: int = 20) -> dict:
         """READ-ONLY: recent texts for many students — grouped by course
