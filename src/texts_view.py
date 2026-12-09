@@ -38,9 +38,9 @@ def scan_targets(caseload_rows: list, cohort_rows: list,
             sid = str(r.get("StudentID") or r.get("Student ID") or "").strip()
             if sid and sid in seen_sids:
                 continue
-            term = (str(r.get("Contact id") or "").strip()
-                    if source == SOURCE_TEAM else "")
-            term = term or term_for(sid, str(r.get("MobilePhone") or ""))
+            term = (term_for(sid, str(r.get("MobilePhone") or ""))
+                    if source == SOURCE_MINE else "")
+            term = term or str(r.get("Contact id") or "").strip()
             if not term or term in src:
                 continue
             if sid:

@@ -8462,13 +8462,16 @@ class BrowserWorker:
             if term:
                 groups.setdefault(str(s.get("course") or "").strip().upper(),
                                   []).append(s)
-        threads, not_found, partial = {}, 0, False
+        threads, not_found, partial, stats = {}, 0, False, {}
         for course, group in groups.items():
             if self.interrupted():
                 partial = True
                 break
+            switched = True
             if course:
-                tok = self._mongoose_switch_department(page, tok, course) or tok
+                new_tok = self._mongoose_switch_department(page, tok, course)
+                switched = bool(new_tok)
+                tok = new_tok or tok
             todo = [s for s in group if (course, s["term"]) not in ids]
             if todo:
                 got = self._mongoose_api_many(page, tok, [
@@ -8482,11 +8485,16 @@ class BrowserWorker:
                         arr = []
                     hit = (self._match_mongoose_student(arr, s["term"])
                            if (r or {}).get("status") == 200 else None)
-                    if hit is not None or (r or {}).get("status") == 200:
-                        ids[(course, s["term"])] = hit   # None = not a contact
+                    # None = not a contact — remembered only when the search
+                    # ran in the student's own department.
+                    if hit is not None or ((r or {}).get("status") == 200
+                                           and switched):
+                        ids[(course, s["term"])] = hit
             found = [(s, ids.get((course, s["term"]))) for s in group]
             found = [(s, h) for s, h in found if h and h.get("id")]
             not_found += len(group) - len(found)
+            stats[course or "?"] = {"students": len(group), "found": len(found),
+                                    "texts": 0, "dept": switched}
             if self.interrupted():
                 partial = True
                 break
@@ -8501,6 +8509,8 @@ class BrowserWorker:
                 except ValueError:
                     continue
                 msgs = self._norm_mongoose_history(data)
+                if msgs:
+                    stats[course or "?"]["texts"] += 1
                 threads[s.get("key") or s["term"]] = {
                     "mid": h.get("id"), "course": course,
                     "name": " ".join(x for x in (h.get("firstName"),
@@ -8509,7 +8519,7 @@ class BrowserWorker:
                     "messages": msgs,
                     "total": (data.get("meta") or {}).get("total", len(msgs))}
         return {"ok": True, "threads": threads, "partial": partial,
-                "not_found": not_found}
+                "not_found": not_found, "courses": stats}
 
     # Mongoose's scheduled-message list: GET /api/scheduledmessages/counts
     # (days of a month that have any) + /messages (one day's). The filter

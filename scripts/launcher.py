@@ -18618,10 +18618,22 @@ class App:
                              f" ({th.get('course') or '?'}) — open 💬 Texts.")
         n = sum(1 for th in threads.values() if th.get("messages"))
         if manual or first:
+            mine = sum(1 for k, th in threads.items() if th.get("messages")
+                       and (src.get(k) or ({}, ""))[1] == texts_view.SOURCE_MINE)
             self._append_log(
-                f"💬 Texts: {n} student(s) with texts"
+                f"💬 Texts: {n} student(s) with texts ({mine} on your caseload, "
+                f"{n - mine} team)"
                 + (" (partial — paused for your other work)"
                    if res.get("partial") else "") + ".")
+            # Per course: how many were found in Mongoose — makes a course
+            # whose department couldn't be opened obvious.
+            parts = []
+            for c, st in sorted((res.get("courses") or {}).items()):
+                parts.append(f"{c} {st['texts']}/{st['found']}/{st['students']}"
+                             + ("" if st.get("dept") else " ⚠ no Mongoose dept"))
+            if parts:
+                self._append_log("   by course (with texts / in Mongoose / "
+                                 "scanned): " + ", ".join(parts))
         try:
             self.caseload_panel.refresh_texts_rows()
         except Exception:
