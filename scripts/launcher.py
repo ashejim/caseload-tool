@@ -6127,10 +6127,12 @@ class CaseloadPanel:
         # Restore the active filter text after a reflow rebuild.
         if getattr(self, "_notes_filter", ""):
             entry.insert(0, self._notes_filter)
-        self.notes_course_btn = ctk.CTkButton(
-            bar, text="Course", width=72, height=26,
-            command=self._filter_notes_by_course, **SECONDARY_BTN_KWARGS)
-        self.notes_course_btn.grid(row=0, column=1, padx=(6, 0))
+        # Course filter — the notes' own Course Code (Salesforce's column);
+        # choices are rebuilt from the loaded notes.
+        self.notes_course_menu = ctk.CTkOptionMenu(
+            bar, values=[self._NOTES_ALL_COURSES], width=120, height=26,
+            command=self._on_notes_course)
+        self.notes_course_menu.grid(row=0, column=1, padx=(6, 0))
         ctk.CTkButton(
             bar, text="✕", width=28, height=26,
             command=self._clear_notes_filter, **SECONDARY_BTN_KWARGS,
@@ -6145,22 +6147,50 @@ class CaseloadPanel:
             self.notes_loadall_btn.grid_remove()
         bar.grid_remove()   # shown by show_notes when there are notes to filter
 
+    _NOTES_ALL_COURSES = "All courses"
+    _NOTES_NO_COURSE = "(no course)"
+
+    @staticmethod
+    def _note_course(nt: dict) -> str:
+        return str(nt.get("course") or "").strip().upper()
+
+    def _notes_course_choices(self) -> list:
+        """'All courses', then each Course Code in the loaded notes with its
+        count — the student's current course first."""
+        from collections import Counter
+        c = Counter(self._note_course(n) for n in (self._last_notes or []))
+        cur = (self._cell(self._qv_row, "CourseCode") if getattr(
+            self, "_qv_row", None) else "").strip().upper()
+        codes = sorted((k for k in c if k), key=lambda k: (k != cur, k))
+        vals = [self._NOTES_ALL_COURSES] + [f"{k} ({c[k]})" for k in codes]
+        if c.get(""):
+            vals.append(f"{self._NOTES_NO_COURSE} ({c['']})")
+        return vals
+
+    def _on_notes_course(self, choice: str) -> None:
+        if choice == self._NOTES_ALL_COURSES:
+            self._notes_course = ""
+        else:
+            code = choice.rsplit(" (", 1)[0]
+            self._notes_course = ("-" if code == self._NOTES_NO_COURSE else code)
+        if self._last_notes:
+            self._render_notes()
+            self._show_notes_filterbar()
+
     def _show_notes_filterbar(self) -> None:
         bar = getattr(self, "notes_filterbar", None)
         if bar is None:
             return
-        code = self._cell(self._qv_row, "CourseCode") if getattr(
-            self, "_qv_row", None) else ""
-        btn = getattr(self, "notes_course_btn", None)
-        if btn is not None:
-            active = bool(code) and (self._notes_filter or "").lower() == code.lower()
-            style = dict(SECONDARY_BTN_KWARGS)
-            if active:   # highlight when this is the active filter
-                style.update(fg_color=("#3a7ebf", "#1f6aa5"),
-                             text_color=("white", "white"),
-                             hover_color=("#356da6", "#1b5e94"))
-            btn.configure(text=(code or "Course"),
-                          state=("normal" if code else "disabled"), **style)
+        menu = getattr(self, "notes_course_menu", None)
+        if menu is not None:
+            vals = self._notes_course_choices()
+            menu.configure(values=vals)
+            cur = getattr(self, "_notes_course", "")
+            label = next((v for v in vals if cur and (
+                v.rsplit(" (", 1)[0] == cur or (
+                    cur == "-" and v.startswith(self._NOTES_NO_COURSE)))),
+                self._NOTES_ALL_COURSES)
+            menu.set(label)
         bar.grid()
 
     def _hide_notes_filterbar(self) -> None:
@@ -6179,20 +6209,6 @@ class CaseloadPanel:
         entry = getattr(self, "notes_filter_entry", None)
         if entry is not None:
             entry.delete(0, "end")
-        self._apply_notes_filter()
-
-    def _filter_notes_by_course(self) -> None:
-        """Toggle the filter between 'this student's course code' and off."""
-        code = self._cell(self._qv_row, "CourseCode") if getattr(
-            self, "_qv_row", None) else ""
-        if not code:
-            return
-        entry = getattr(self, "notes_filter_entry", None)
-        if entry is None:
-            return
-        entry.delete(0, "end")
-        if (self._notes_filter or "").lower() != code.lower():
-            entry.insert(0, code)
         self._apply_notes_filter()
 
     # ----- note viewer -----
@@ -6306,6 +6322,7 @@ class CaseloadPanel:
         self._last_notes = None
         # New student / reset → drop any active notes filter + the Load-all btn.
         self._notes_filter = ""
+        self._notes_course = ""
         self._hide_load_all_btn()
         entry = getattr(self, "notes_filter_entry", None)
         if entry is not None:
@@ -6659,11 +6676,15 @@ class CaseloadPanel:
             url = (nt.get("url") or "").strip()
             body = note_html_to_text(nt.get("text") or "")
             head = subject or ntype or "(note)"
-            meta = "  ·  ".join(b for b in (date, ntype, author) if b)
+            course = self._note_course(nt)
+            meta = "  ·  ".join(b for b in (date, ntype, course, author) if b)
+            want = getattr(self, "_notes_course", "")
+            if want and (course or "-") != want:
+                continue
             # Filter: match the search text against everything visible in the
             # note (header, meta, and full body — not just the preview).
             if flt and flt not in " ".join(
-                    (date, ntype, subject, author, body)).lower():
+                    (date, ntype, course, subject, author, body)).lower():
                 continue
             shown += 1
             open_ = i in self._notes_open
@@ -6704,13 +6725,16 @@ class CaseloadPanel:
                          lambda e: txt.configure(cursor="hand2"))
             txt.tag_bind(tgl, "<Leave>",
                          lambda e: txt.configure(cursor="arrow"))
-        if flt and shown == 0:
-            txt.insert("end", f'No notes match "{self._notes_filter}".\n',
-                       ("hint",))
+        want = getattr(self, "_notes_course", "")
+        if (flt or want) and shown == 0:
+            what = " + ".join(x for x in (
+                f'"{self._notes_filter}"' if flt else "",
+                ("no course" if want == "-" else want) if want else "") if x)
+            txt.insert("end", f"No notes match {what}.\n", ("hint",))
         # Title reflects how many of the total are showing while filtering.
         label = self._last_notes_label or ""
         total = len(notes)
-        if flt:
+        if flt or want:
             self.notes_title.configure(
                 text=f"Notes for {label} ({shown} of {total})")
         elif label:
