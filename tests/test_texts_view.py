@@ -295,6 +295,42 @@ def test_viewing_does_not_clear_new_only_mark_read_does():
         root.destroy()
 
 
+def test_scan_reports_only_notified_arrivals():
+    from scripts import launcher
+    from src import history
+    real_seen = history.texts_seen
+    history.texts_seen = lambda **k: {}
+    try:
+        app = object.__new__(launcher.App)
+        logs, toasts = [], []
+        app._append_log = lambda msg, **k: logs.append(msg)
+        app._show_text_toast = lambda rows: toasts.append(rows)
+        app.settings = types.SimpleNamespace(
+            texts_notify_mine=True, texts_notify_team="", texts_notify_courses="",
+            texts_notify_sound=False)
+        app.caseload_panel = types.SimpleNamespace(refresh_texts_rows=lambda: None)
+        mine = {"StudentID": "1", "Name": "Ann Lee", "CourseCode": "C949"}
+        team = {"StudentID": "2", "Name": "Bo Kim", "CourseCode": "C949",
+                "CourseMentor": "Bob Branch"}
+        team2 = {"StudentID": "3", "Name": "Cy Day", "CourseCode": "C949",
+                 "CourseMentor": "Bob Branch"}
+        app._texts_src_by_key = {"m": (mine, "Mine"), "t": (team, "Team"),
+                                 "t2": (team2, "Team")}
+        old = lambda: {"messages": [_msg("2026-12-01T09:00:00.1Z", "incoming")]}
+        app._on_text_scan({"ok": True, "threads": {"m": old(), "t": old()}},
+                          manual=False)                 # first scan: no news
+        new = lambda: {"messages": [_msg("2026-12-02T09:00:00.1234567Z", "incoming")]}
+        logs.clear()
+        app._on_text_scan({"ok": True, "threads": {
+            "m": new(), "t": new(), "t2": new()}}, manual=False)
+        assert [x for x in logs if x.startswith("💬 New text")] == [
+            "💬 New text from Ann Lee (C949) — open 💬 Texts."]
+        assert any("1 other new text(s)" in x for x in logs)   # t2 first seen
+        assert [r["Name"] for r in toasts[0]] == ["Ann Lee"]
+    finally:
+        history.texts_seen = real_seen
+
+
 def test_texts_seen_store():
     from src import history
     db = Path(tempfile.mkdtemp()) / "h.db"

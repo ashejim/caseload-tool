@@ -18610,10 +18610,13 @@ class App:
         self._texts_cohort_cache = (tuple(courses), time.time(), rows)
         return rows
 
-    def _start_text_scan(self, manual: bool = False) -> None:
-        """Read recent texts for the caseload (+ the cohort courses) from
-        Mongoose in the background, then refresh the 💬 Texts list and log
-        texts that arrived since the last scan."""
+    _texts_last_team_scan = None     # time.time() of the last scan incl. team
+
+    def _start_text_scan(self, manual: bool = False, team: bool = True) -> None:
+        """Read recent texts for the caseload (+ the cohort courses when
+        ``team``) from Mongoose in the background, then refresh the 💬 Texts
+        list and report texts that arrived since the last scan. A big cohort
+        is slow to scan, so the frequent re-checks are caseload-only."""
         if self.__dict__.get("_texts_scan_running"):
             if manual:
                 self._append_log("💬 Texts: a scan is already running…")
@@ -18627,7 +18630,8 @@ class App:
             from src import texts_view
             try:
                 students, src = texts_view.scan_targets(
-                    caseload, self._texts_cohort_rows(), self._text_term_for)
+                    caseload, self._texts_cohort_rows() if team else [],
+                    self._text_term_for)
             except Exception as e:
                 students, src = [], {}
                 self.root.after(0, lambda: self._append_log(
@@ -18635,16 +18639,23 @@ class App:
             if not students:
                 self._texts_scan_running = False
                 return
-            self._texts_src_by_key = src
+            if team:
+                self._texts_src_by_key = src
+            else:                           # keep the team students listed
+                merged = dict(self.__dict__.get("_texts_src_by_key") or {})
+                merged.update(src)
+                self._texts_src_by_key = merged
             self.worker.submit_mongoose_text_scan(
                 students, lambda res: self.root.after(
-                    0, lambda: self._on_text_scan(res, manual)))
+                    0, lambda: self._on_text_scan(res, manual, team)))
         threading.Thread(target=prep, daemon=True, name="texts-scan").start()
 
-    def _on_text_scan(self, res: dict, manual: bool) -> None:
+    def _on_text_scan(self, res: dict, manual: bool, team: bool = True) -> None:
         from datetime import datetime as _dt
         from src import texts_view
         self._texts_scan_running = False
+        if team and not (res or {}).get("error"):
+            self._texts_last_team_scan = time.time()
         if (res or {}).get("error"):
             if manual:
                 self._append_log(f"💬 Texts: {res['error']} (open 🐭 Mongoose "
@@ -18658,20 +18669,27 @@ class App:
         for key, th in threads.items():
             old = self._texts_threads.get(key)
             new_in = texts_view.summarize(th.get("messages") or [])["last_in"]
-            if not first and new_in and new_in > (texts_view.summarize(
-                    (old or {}).get("messages") or [])["last_in"] if old else ""):
+            # 'Arrived' = newer than what the last scan of THIS student saw
+            # (a student scanned for the first time isn't news).
+            if not first and old is not None and new_in and texts_view.ts_key(
+                    new_in) > texts_view.ts_key(texts_view.summarize(
+                        old.get("messages") or [])["last_in"]):
                 arrived.append(key)
             if old and old.get("scheduled"):
                 th.setdefault("scheduled", old["scheduled"])
             self._texts_threads[key] = th
         self._texts_last_scan = _dt.now()
-        for key in arrived:
-            row = (src.get(key) or ({}, ""))[0]
-            th = threads[key]
-            self._append_log(f"💬 New text from {row.get('Name') or th.get('name') or 'a student'}"
-                             f" ({th.get('course') or '?'}) — open 💬 Texts.")
         if arrived:
-            self._notify_new_texts(arrived)
+            # Log + pop up only what the 🔔 notification settings ask for;
+            # the rest is one summary line.
+            hits = self._notify_new_texts(arrived)
+            for r in hits:
+                self._append_log(f"💬 New text from {r.get('Name') or 'a student'}"
+                                 f" ({r.get('CourseCode') or '?'}) — open 💬 Texts.")
+            if len(arrived) > len(hits):
+                self._append_log(
+                    f"💬 {len(arrived) - len(hits)} other new text(s) (team "
+                    "students outside your 🔔 notifications) — see 💬 Texts.")
         n = sum(1 for th in threads.values() if th.get("messages"))
         if manual or first:
             mine = sum(1 for k, th in threads.items() if th.get("messages")
@@ -18698,9 +18716,10 @@ class App:
         except Exception:
             pass
 
-    def _notify_new_texts(self, keys: list) -> None:
+    def _notify_new_texts(self, keys: list) -> list:
         """Popup (+ sound) for newly arrived texts that match the notification
-        settings (my caseload / chosen team CIs / courses)."""
+        settings (my caseload / chosen team CIs / courses). Returns the
+        matching Texts rows."""
         from src import texts_view
         st = self.settings
         rows = {r["_texts_key"]: r for r in self._texts_view_rows()}
@@ -18708,7 +18727,7 @@ class App:
             rows[k], st.texts_notify_mine, st.texts_notify_team,
             st.texts_notify_courses)]
         if not hits:
-            return
+            return []
         if st.texts_notify_sound:
             try:
                 import winsound
@@ -18716,6 +18735,7 @@ class App:
             except Exception:
                 pass
         self._show_text_toast(hits)
+        return hits
 
     def _show_text_toast(self, rows: list) -> None:
         """A small always-on-top card in the screen's bottom-right corner:
@@ -18905,9 +18925,15 @@ class App:
             except Exception:
                 in_view = False
             last = self._texts_last_scan
+            now = time.time()
+            team_gap = max(mins, 10) * 60
+            team_due = (self._texts_last_team_scan is None
+                        or now - self._texts_last_team_scan >= team_gap)
             gap = 3 * 60 if in_view else mins * 60
-            if last is None or (time.time() - last.timestamp()) >= gap:
-                self._start_text_scan()
+            if last is None or team_due:
+                self._start_text_scan(team=True)
+            elif now - last.timestamp() >= gap:
+                self._start_text_scan(team=False)      # caseload-only, quick
         self.root.after(60_000, self._texts_poll_tick)
 
     def _load_texts(self, row: dict, panel) -> None:
