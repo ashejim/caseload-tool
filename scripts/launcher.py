@@ -2190,6 +2190,37 @@ class ScenarioEditor:
         ).grid(row=7, column=0, columnspan=2, sticky="w",
                padx=_OPT_INDENT, pady=(0, 8))
 
+        # Course add-on: a per-course program run for each student before the
+        # email (attachments + extra {{variables}}); scenarios.yaml ▸ addons.
+        addon_row = ctk.CTkFrame(frame, fg_color="transparent")
+        addon_row.grid(row=8, column=0, columnspan=2, sticky="w",
+                       padx=_OPT_INDENT, pady=(0, 8))
+        ctk.CTkLabel(addon_row, text="Course add-on:").pack(side="left")
+        self.email_addon_combo = ctk.CTkComboBox(
+            addon_row, width=260, values=self._addon_choices(), state="readonly")
+        self.email_addon_combo.set(self._ADDON_NONE)
+        self.email_addon_combo.pack(side="left", padx=(6, 0))
+
+    _ADDON_NONE = "(none)"
+
+    def _addon_choices(self) -> list[str]:
+        try:
+            from src.scenarios import load_addons
+            names = sorted(load_addons(SCENARIOS_YAML))
+        except Exception:
+            names = []
+        return [self._ADDON_NONE] + names
+
+    def _set_addon_combo(self, name: str) -> None:
+        combo = getattr(self, "email_addon_combo", None)
+        if combo is None:
+            return
+        vals = self._addon_choices()
+        if name and name not in vals:
+            vals.append(name)            # keep an undefined one visible
+        combo.configure(values=vals)
+        combo.set(name or self._ADDON_NONE)
+
     @staticmethod
     def _available_template_files() -> list[str]:
         """List the .html templates in the user's templates dir, in
@@ -2643,6 +2674,10 @@ class ScenarioEditor:
         }
         if self.email_pick_template_var.get():
             d["pick_template"] = True
+        addon = (self.email_addon_combo.get().strip()
+                 if getattr(self, "email_addon_combo", None) is not None else "")
+        if addon and addon != self._ADDON_NONE:
+            d["addon"] = addon
         ff = self.email_font_family_combo.get().strip()
         if ff and ff != EMAIL_FONT_DEFAULT_LABEL:
             d["font_family"] = ff
@@ -2671,6 +2706,7 @@ class ScenarioEditor:
             self.email_cc_pm_var.set(bool(d.get("cc_pm")))
             self.email_cc_aci_var.set(bool(d.get("cc_aci")))
             self.email_pick_template_var.set(bool(d.get("pick_template")))
+            self._set_addon_combo(d.get("addon") or "")
             ff = (d.get("font_family") or "").strip()
             self.email_font_family_combo.set(ff if ff else EMAIL_FONT_DEFAULT_LABEL)
             fs = d.get("font_size") or 0
@@ -2684,6 +2720,7 @@ class ScenarioEditor:
             self.email_cc_pm_var.set(False)
             self.email_cc_aci_var.set(False)
             self.email_pick_template_var.set(False)
+            self._set_addon_combo("")
             self.email_font_family_combo.set(EMAIL_FONT_DEFAULT_LABEL)
             self.email_font_size_combo.set("")
         self._on_send_email_toggled()
@@ -3212,6 +3249,7 @@ class ScenarioEditor:
             self.email_cc_pm_var.set(scenario.email.cc_pm)
             self.email_cc_aci_var.set(getattr(scenario.email, "cc_aci", False))
             self.email_pick_template_var.set(scenario.email.pick_template)
+            self._set_addon_combo(getattr(scenario.email, "addon", "") or "")
             ff = (scenario.email.font_family or "").strip()
             self.email_font_family_combo.set(ff if ff else EMAIL_FONT_DEFAULT_LABEL)
             fs = scenario.email.font_size or 0
@@ -13662,6 +13700,15 @@ class App:
                 playlist_to_dict(p) for p in self.playlists
             ]
 
+        # Course add-ons (addons:) are written by hand in the file (they hold
+        # links / settings) — carry the block over untouched.
+        try:
+            _prev = yaml.safe_load(SCENARIOS_YAML.read_text(encoding="utf-8")) or {}
+            if isinstance(_prev, dict) and _prev.get("addons"):
+                new_doc["addons"] = _prev["addons"]
+        except Exception:
+            pass
+
         try:
             SCENARIOS_YAML.write_text(
                 yaml.safe_dump(new_doc, sort_keys=False, allow_unicode=True),
@@ -22993,6 +23040,64 @@ class App:
                 images[cid] = match
         return images
 
+    def _run_email_addon(self, name: str, student_ctx: dict,
+                         interactive: bool = False) -> Optional[dict]:
+        """Run course add-on ``name`` for one student (off the UI thread, the
+        window kept drawing) → its result {attachments, variables, record,
+        summary}, or None when it skipped / failed (logged; a message box too
+        when ``interactive``)."""
+        from tkinter import messagebox
+        from src import course_addons, history
+        from src.scenarios import load_addons
+        who = student_ctx.get("full_name") or student_ctx.get("student_id") or "student"
+        spec = load_addons(SCENARIOS_YAML).get(name)
+        if spec is None:
+            msg = f"add-on {name!r} isn't defined (scenarios.yaml ▸ addons)"
+            self._append_log(f"🧩 {msg}", error=True)
+            if interactive:
+                messagebox.showerror("Course add-on", msg)
+            return None
+        sid = str(student_ctx.get("student_id") or "").strip()
+        try:
+            previous = history.addon_sends_for(name, sid) if sid else []
+        except Exception:
+            previous = []
+        self._append_log(f"🧩 {spec.title}: preparing for {who}…")
+        box: dict = {}
+        th = threading.Thread(
+            target=lambda: box.update(res=course_addons.run(spec, student_ctx, previous)),
+            daemon=True, name="course-addon")
+        th.start()
+        self._pump_while(th.is_alive, timeout=spec.timeout + 15)
+        th.join(1)
+        res = box.get("res") or {"ok": False, "error": "didn't finish in time"}
+        if res.get("ok"):
+            self._append_log(f"🧩 {who}: {res.get('summary') or 'ready'}"
+                             + (f" — {len(res.get('attachments') or [])} attachment(s)"
+                                if res.get("attachments") else ""), success=True)
+            return res
+        why = res.get("skip") or res.get("error") or "no result"
+        skipped = bool(res.get("skip"))
+        self._append_log(f"🧩 {spec.title}: {'skipped' if skipped else 'failed for'} "
+                         f"{who} — {why}", error=not skipped)
+        if interactive:
+            (messagebox.showinfo if skipped else messagebox.showerror)(
+                "Course add-on", f"{spec.title}\n\n{who}: {why}\n\nNo email sent.")
+        return None
+
+    def _record_addon_send(self, email_cfg, student_ctx: dict,
+                           res: Optional[dict], status: str) -> None:
+        if not res or not getattr(email_cfg, "addon", ""):
+            return
+        try:
+            from src import history
+            history.record_addon_send(
+                email_cfg.addon, student_ctx.get("course_code", ""),
+                str(student_ctx.get("student_id") or ""), status,
+                res.get("record") or {}, res.get("summary") or "")
+        except Exception as e:
+            self._append_log(f"🧩 couldn't record the add-on send: {e}", error=True)
+
     def _send_scenario_email(
         self,
         email_cfg: EmailConfig,
@@ -23074,6 +23179,17 @@ class App:
                     f"({user_info['name']!r}), so CCing your Outlook "
                     f"address {user_info['email']!r}."
                 )
+
+        # Course add-on (email.addon): run it for this student first — it
+        # adds {{variables}} (e.g. a link) and attachments (e.g. PDFs).
+        addon_res = None
+        if getattr(email_cfg, "addon", ""):
+            addon_res = self._run_email_addon(email_cfg.addon, student_ctx,
+                                              interactive=not auto_send)
+            if addon_res is None:
+                return False              # skipped / failed (logged)
+            student_ctx = {**student_ctx, **(addon_res.get("variables") or {})}
+        attachments = list((addon_res or {}).get("attachments") or [])
 
         template_path = templates_dir() / email_cfg.body_html_file
         if not template_path.exists():
@@ -23174,6 +23290,7 @@ class App:
                         html_body=body_html, inline_images=inline_images,
                         bcc=bcc, auto_send=True,
                         signature_name=email_cfg.signature_file,
+                        attachments=attachments,
                     )
                     last_err = None
                     break
@@ -23189,6 +23306,7 @@ class App:
                 self._append_log(
                     f"Auto-send failed for {full_name}: {last_err}", error=True)
                 return False
+            self._record_addon_send(email_cfg, student_ctx, addon_res, "sent")
             return True
 
         self._append_log(f"Opening Outlook draft for {full_name}...")
@@ -23196,7 +23314,11 @@ class App:
             outlook_email.compose_email(
                 to=to, cc=cc, subject=subject,
                 html_body=body_html, inline_images=inline_images, bcc=bcc,
+                attachments=attachments,
             )
+            # A draft the user may still edit/discard — recorded as 'drafted'
+            # (its problems are still skipped next time, to be safe).
+            self._record_addon_send(email_cfg, student_ctx, addon_res, "drafted")
         except Exception as e:
             self._append_log(f"Outlook compose failed: {e}", error=True)
             # Use topmost dialog: Outlook may have partially opened

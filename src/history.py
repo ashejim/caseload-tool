@@ -417,6 +417,17 @@ CREATE TABLE IF NOT EXISTS l360_degree_plan (
     plan_json   TEXT NOT NULL,
     updated_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS addon_sends (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    addon       TEXT NOT NULL,       -- scenarios.yaml addons: name
+    course      TEXT NOT NULL DEFAULT '',
+    student_id  TEXT NOT NULL,       -- without leading zeros
+    sent_at     TEXT NOT NULL,
+    status      TEXT NOT NULL,       -- 'sent' (auto-sent) / 'drafted' (opened)
+    summary     TEXT,
+    record_json TEXT                 -- the add-on's record (e.g. problem ids)
+);
+CREATE INDEX IF NOT EXISTS ix_addon_sends ON addon_sends(addon, student_id);
 CREATE TABLE IF NOT EXISTS l360_team_roster (
     student_id  TEXT NOT NULL,
     course_code TEXT NOT NULL DEFAULT '',
@@ -5013,3 +5024,45 @@ def mark_texts_seen(key: str, ts: str, *, db_path=HISTORY_DB) -> None:
                              ("texts_seen", json.dumps(d)))
     finally:
         conn.close()
+
+
+def record_addon_send(addon: str, course: str, student_id: str, status: str,
+                      record: dict, summary: str = "", *, db_path=HISTORY_DB,
+                      now: Optional[datetime] = None) -> None:
+    """Remember what a course add-on sent a student (e.g. which practice
+    problems), so the next send can avoid repeats."""
+    import json
+    ts = (now or datetime.now()).isoformat(timespec="seconds")
+    conn = _connect(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO addon_sends(addon, course, student_id, sent_at, status,"
+                " summary, record_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (addon, str(course or "").upper(), str(student_id).lstrip("0"),
+                 ts, status, summary, json.dumps(record or {})))
+    finally:
+        conn.close()
+
+
+def addon_sends_for(addon: str, student_id: str, *, db_path=HISTORY_DB) -> list:
+    """Earlier sends of ``addon`` to this student, oldest first:
+    [{date, status, summary, record}]."""
+    import json
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT sent_at, status, summary, record_json FROM addon_sends "
+            "WHERE addon = ? AND student_id = ? ORDER BY sent_at, id",
+            (addon, str(student_id).lstrip("0"))).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for r in rows:
+        try:
+            rec = json.loads(r["record_json"] or "{}")
+        except ValueError:
+            rec = {}
+        out.append({"date": r["sent_at"], "status": r["status"],
+                    "summary": r["summary"] or "", "record": rec})
+    return out

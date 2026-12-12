@@ -162,6 +162,7 @@ def compose_email(
     bcc: str = "",
     auto_send: bool = False,
     signature_name: str = "",
+    attachments: Optional[list] = None,
 ) -> None:
     """Build a MailItem in Outlook. By default opens it for the user
     to review and send (`Display(False)`). When `auto_send=True`,
@@ -254,6 +255,17 @@ def compose_email(
                 # CID binding failed — image won't inline but the message
                 # is otherwise intact. Best-effort behavior.
                 pass
+
+    # Regular file attachments (e.g. a course add-on's PDFs). A missing or
+    # unattachable file is an error — the email would go out incomplete.
+    for path in attachments or []:
+        p = Path(path)
+        if not p.is_file():
+            raise OSError(f"Attachment not found: {p}")
+        try:
+            mail.Attachments.Add(str(p.resolve()), 1)  # olByValue
+        except com_error as e:
+            raise OSError(f"Couldn't attach {p.name}: {e}") from e
 
     if auto_send:
         try:

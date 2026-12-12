@@ -97,6 +97,10 @@ class EmailConfig:
     # before going to Outlook.
     font_family: str = ""
     font_size: int = 0
+    # Course add-on (top-level `addons:` name) run per student before the
+    # email: it returns attachments + extra {{variables}} (see
+    # src/course_addons.py). Empty = none.
+    addon: str = ""
 
 
 @dataclass
@@ -263,6 +267,7 @@ def _email_from_dict(d: Optional[dict]) -> Optional[EmailConfig]:
         pick_template=bool(d.get("pick_template", False)),
         font_family=str(d.get("font_family", "") or ""),
         font_size=font_size,
+        addon=str(d.get("addon", "") or "").strip(),
     )
 
 
@@ -321,6 +326,7 @@ def _email_to_dict(e: Optional[EmailConfig]) -> Optional[dict]:
         "cc_pm": e.cc_pm, "pick_template": e.pick_template,
         **({"cc_aci": True} if e.cc_aci else {}),
         "font_family": e.font_family, "font_size": e.font_size,
+        **({"addon": e.addon} if e.addon else {}),
     }
 
 
@@ -826,6 +832,52 @@ def _prompts_from_list(items: Optional[list]) -> list[Prompt]:
             multiline=bool(d.get("multiline", True)),
             prefill=str(d.get("prefill", "")),
         ))
+    return out
+
+
+@dataclass
+class AddonSpec:
+    """A course add-on (scenarios.yaml top-level ``addons:``): a program run
+    once per student before an email that sets `addon:`. ``command`` is the
+    argv ("{python}" = the app's Python); ``params`` are passed through to it
+    (links, sizes — kept in the user's own scenarios.yaml, not the repo)."""
+    name: str
+    title: str = ""
+    course: str = ""
+    command: list = field(default_factory=list)
+    params: dict = field(default_factory=dict)
+    timeout: int = 180
+
+
+def load_addons(path: Path = SCENARIOS_YAML) -> dict[str, AddonSpec]:
+    """Read the top-level ``addons:`` mapping (name → spec). Missing / bad →
+    {} (never blocks startup)."""
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return {}
+    items = raw.get("addons") if isinstance(raw, dict) else None
+    if not isinstance(items, dict):
+        return {}
+    out: dict[str, AddonSpec] = {}
+    for name, d in items.items():
+        if not isinstance(d, dict):
+            continue
+        cmd = d.get("command")
+        if isinstance(cmd, str):
+            cmd = [cmd]
+        if not cmd:
+            continue
+        try:
+            timeout = int(d.get("timeout") or 180)
+        except (TypeError, ValueError):
+            timeout = 180
+        out[str(name)] = AddonSpec(
+            name=str(name), title=str(d.get("title") or name),
+            course=str(d.get("course") or "").strip().upper(),
+            command=[str(x) for x in cmd],
+            params=dict(d.get("params") or {}) if isinstance(d.get("params"), dict) else {},
+            timeout=timeout)
     return out
 
 
