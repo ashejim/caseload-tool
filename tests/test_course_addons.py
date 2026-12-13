@@ -151,6 +151,72 @@ def test_email_hook_attaches_fills_and_records():
         root.destroy()
 
 
+def test_prepared_before_review_preview_shows_it_send_reuses_it():
+    """The add-on runs BEFORE the email review: the preview renders its
+    variables and lists its attachments, skipped students are left out, and
+    the send reuses the prepared result (no second build)."""
+    import tkinter as tk
+    from scripts import launcher
+    from src import history, outlook_email, scenarios as sc
+    tmp = Path(tempfile.mkdtemp())
+    tpl_dir = tmp / "templates"
+    tpl_dir.mkdir()
+    (tpl_dir / "alt.html").write_text("<p>{{alt_prea_intro}} {{alt_prea_link}}</p>",
+                                      encoding="utf-8")
+    pdf = tmp / "packet.pdf"
+    pdf.write_text("pdf")
+    runs, sent = [], []
+    saved = (launcher.templates_dir, outlook_email.compose_email,
+             outlook_email.get_user_info, history.record_addon_send)
+    launcher.templates_dir = lambda: tpl_dir
+    outlook_email.compose_email = lambda **k: sent.append(k)
+    outlook_email.get_user_info = lambda: {"name": "Jim", "email": "j@x"}
+    history.record_addon_send = lambda *a, **k: None
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        app = object.__new__(launcher.App)
+        app.root = root
+        app._append_log = lambda msg, **k: None
+        app._resolve_inline_images = lambda body, imgs: {}
+
+        def fake_run(name, ctx, interactive=False):
+            runs.append(ctx["student_id"])
+            if ctx["student_id"] == "999":
+                return None
+            return {"ok": True, "attachments": [str(pdf)], "summary": "Form B1",
+                    "variables": {"alt_prea_intro": "You scored 85%.",
+                                  "alt_prea_link": "https://f/B1"},
+                    "record": {"ids": ["x"]}}
+        app._run_email_addon = fake_run
+        app._ctx_from_csv_row = lambda r: {"student_id": r["StudentID"],
+                                           "full_name": r["Name"],
+                                           "student_email": "s@x"}
+        scn = sc.ScenarioConfig(name="alt", hotkey="", close_tab_after=False, email=sc.EmailConfig(
+            subject="Check", body_html_file="alt.html", addon="c949_alt_prea"))
+        rows = [{"StudentID": "12", "Name": "Ann"}, {"StudentID": "999", "Name": "Bo"}]
+        ready = app._prepare_addon_rows(scn, rows)
+        assert [r["StudentID"] for r in ready] == ["12"] and "_addon_res" not in rows[0]
+        prev = app._build_email_preview_data(scn, ready[0], {}, {"name": "Jim"})
+        assert "You scored 85%." in prev["body_html"] and "https://f/B1" in prev["body_html"]
+        assert prev["attachments"] == ["packet.pdf"] and prev["addon_summary"] == "Form B1"
+        assert not prev["issues"]
+        # re-entry (review 'back') doesn't run it again
+        assert app._prepare_addon_rows(scn, ready) == ready and runs == ["12", "999"]
+        # the send uses the prepared packet — no third run
+        assert app._send_scenario_email(scn.email, {"student_id": "012",
+                                                    "student_email": "s@x",
+                                                    "full_name": "Ann"},
+                                        auto_send=True) is True
+        assert runs == ["12", "999"]
+        assert [Path(a).name for a in sent[0]["attachments"]] == ["packet.pdf"]
+        assert "You scored 85%." in sent[0]["html_body"]
+    finally:
+        (launcher.templates_dir, outlook_email.compose_email,
+         outlook_email.get_user_info, history.record_addon_send) = saved
+        root.destroy()
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

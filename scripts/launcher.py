@@ -21807,6 +21807,14 @@ class App:
             # by the panel email-click CC (real address vs the name fallback).
             pm = pm_by_sid.get(sid)
             r["_pm_email_logged"] = pm[1] if pm else ""
+        # Success-path statuses (sp:<course>:<step> + Due actions) read these
+        # derived columns (Pre-A First %, OA Stage, Days Since First Pre-A…) —
+        # recompute them now that the columns exist; computed before, every
+        # gate on them saw a blank and nothing was Due.
+        try:
+            self._inject_success_path_columns(rows)
+        except Exception:
+            pass
 
     @staticmethod
     def _apply_assess_columns(r: dict, a, course: str = "",
@@ -22432,6 +22440,40 @@ class App:
             parts.append("branch actions")
         return " and ".join(parts) or "other steps"
 
+    def _prepare_addon_rows(self, scenario: ScenarioConfig,
+                            rows: list[dict]) -> list[dict]:
+        """Course add-on (email.addon): run it for each student BEFORE the
+        email review, so the review shows the real email (its variables) and
+        attachments, and the send reuses the result instead of building again.
+        Returns copies of the rows that are ready (each with '_addon_res');
+        students the add-on skipped / failed are left out (logged). Rows
+        already prepared (the review's 'back' re-entry) are kept as they are."""
+        name = getattr(getattr(scenario, "email", None), "addon", "") or ""
+        if not name:
+            return rows
+        cache = self.__dict__.setdefault("_addon_prepared", {})
+        out, dropped = [], []
+        for r in rows:
+            if r.get("_addon_res"):
+                out.append(r)
+                continue
+            ctx = self._ctx_from_csv_row(r)
+            res = self._run_email_addon(name, ctx, interactive=False)
+            if res is None:
+                dropped.append(ctx.get("full_name") or ctx.get("student_id") or "?")
+                continue
+            sid = str(ctx.get("student_id") or "").strip().lstrip("0")
+            cache[(name, sid)] = res
+            out.append({**r, "_addon_res": res})
+        if dropped:
+            self._append_log(
+                f"🧩 {len(dropped)} student(s) left out (the add-on skipped them — "
+                f"see above): {', '.join(dropped[:10])}"
+                + (" …" if len(dropped) > 10 else ""))
+        if not out:
+            self._append_log(f"{scenario.name!r}: no students ready to email.")
+        return out
+
     def _review_emails(
         self, scenario: ScenarioConfig, rows: list[dict],
         prompt_vars: dict, summary: str,
@@ -22449,6 +22491,9 @@ class App:
         action: when some are unchecked and the action also files a note/text,
         the user is asked whether to skip just the email or drop them entirely."""
         from src import outlook_email
+        rows = self._prepare_addon_rows(scenario, rows)
+        if not rows:
+            return scenario, None, {}, {}, set()
         user_info = outlook_email.get_user_info()
         self._append_log(
             f"Rendering {len(rows)} email preview(s) for review…")
@@ -22591,6 +22636,10 @@ class App:
         # {{user_email}} resolve) and the run-wide prompts.
         ctx = (dict(ctx_override) if ctx_override is not None
                else self._ctx_from_csv_row(row))
+        # A course add-on prepared before the review: its variables render
+        # here exactly as they'll be sent (see _prepare_addon_rows).
+        _addon = (row or {}).get("_addon_res") or {}
+        ctx.update(_addon.get("variables") or {})
         ctx["user_name"] = user_info.get("name", "")
         ctx["user_email"] = user_info.get("email", "")
         ctx = {**ctx, **prompt_vars}
@@ -22665,6 +22714,8 @@ class App:
             "body_html": body_html,
             "render_error": render_error,
             "issues": issues,
+            "attachments": [Path(a).name for a in _addon.get("attachments") or []],
+            "addon_summary": _addon.get("summary", ""),
         }
 
     def _ctx_from_csv_row(self, row: dict) -> dict:
@@ -23266,8 +23317,14 @@ class App:
         # adds {{variables}} (e.g. a link) and attachments (e.g. PDFs).
         addon_res = None
         if getattr(email_cfg, "addon", ""):
-            addon_res = self._run_email_addon(email_cfg.addon, student_ctx,
-                                              interactive=not auto_send)
+            # Prepared before the review (same packet the reviewer saw) —
+            # else run it now (single-student fire with no review).
+            _sid = str(student_ctx.get("student_id") or "").strip().lstrip("0")
+            addon_res = self.__dict__.get("_addon_prepared", {}).pop(
+                (email_cfg.addon, _sid), None)
+            if addon_res is None:
+                addon_res = self._run_email_addon(email_cfg.addon, student_ctx,
+                                                  interactive=not auto_send)
             if addon_res is None:
                 return False              # skipped / failed (logged)
             student_ctx = {**student_ctx, **(addon_res.get("variables") or {})}

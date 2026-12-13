@@ -3465,6 +3465,13 @@ def prompt_batch_email_review(
         text_color=("#990000", "#ffcccc"),
         fg_color=("#ffe0e0", "#4a1a1a"), corner_radius=4,
     )
+    # Files a course add-on attached for this student (📎) — neutral, not an
+    # issue (issues untick the row).
+    attach_banner = ctk.CTkLabel(
+        preview_frame, text="", anchor="w", justify="left",
+        font=ctk.CTkFont(size=11),
+        fg_color=("#e7f0fb", "#1d2b3a"), corner_radius=4,
+    )
     # Pack/forget toggled per-row when issues exist.
     header_block = ctk.CTkFrame(preview_frame, fg_color="transparent")
     header_block.grid(row=1, column=0, sticky="ew", padx=8, pady=(8, 4))
@@ -3562,15 +3569,25 @@ def prompt_batch_email_review(
         entry = rendered[idx]
         # Keep the list selection in sync with the previewed student.
         _select_in_tree(idx)
-        # Issue banner.
+        # Issue banner (+ the add-on's attachments / summary when present).
         issues = entry.get("issues", [])
+        att = entry.get("attachments") or []
+        att_text = ("📎  " + "  ·  ".join(att)) if att else ""
+        if entry.get("addon_summary"):
+            att_text = (att_text + "\n" if att_text else "") + "🧩  " + entry["addon_summary"]
         if issues:
             issue_banner.configure(
-                text="⚠  " + "  ·  ".join(issues),
+                text="⚠  " + "  ·  ".join(issues) + ("\n" + att_text if att_text else ""),
             )
             issue_banner.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 2))
+            attach_banner.grid_remove()
         else:
             issue_banner.grid_remove()
+            if att_text:
+                attach_banner.configure(text=att_text)
+                attach_banner.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 2))
+            else:
+                attach_banner.grid_remove()
         # To.
         to = entry.get("to", "") or "(missing — will be looked up at send)"
         to_value.configure(
