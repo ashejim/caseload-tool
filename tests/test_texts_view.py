@@ -200,13 +200,13 @@ def test_scheduled_refresh_sees_new_text_real_shape():
 def test_should_notify_levels():
     from src import texts_view as tv
     mine = {"Source": "Mine", "CI": "me", "CourseCode": "C949"}
-    bob = {"Source": "Team", "CI": "Bob Branch", "CourseCode": "C949"}
+    bob = {"Source": "Team", "CI": "Pat Rivera", "CourseCode": "C949"}
     sue = {"Source": "Team", "CI": "Sue Park", "CourseCode": "C950"}
     assert tv.should_notify(mine, True, "", "")
     assert not tv.should_notify(mine, False, "*", "")
     assert not tv.should_notify(bob, True, "", "")              # team off
     assert tv.should_notify(bob, True, "*", "")                 # every CI
-    only_bob = json.dumps(["bob branch"])
+    only_bob = json.dumps(["pat rivera"])
     assert tv.should_notify(bob, False, only_bob, "")
     assert not tv.should_notify(sue, False, only_bob, "")
     c949 = json.dumps(["C949"])
@@ -311,9 +311,9 @@ def test_scan_reports_only_notified_arrivals():
         app.caseload_panel = types.SimpleNamespace(refresh_texts_rows=lambda: None)
         mine = {"StudentID": "1", "Name": "Ann Lee", "CourseCode": "C949"}
         team = {"StudentID": "2", "Name": "Bo Kim", "CourseCode": "C949",
-                "CourseMentor": "Bob Branch"}
+                "CourseMentor": "Pat Rivera"}
         team2 = {"StudentID": "3", "Name": "Cy Day", "CourseCode": "C949",
-                 "CourseMentor": "Bob Branch"}
+                 "CourseMentor": "Pat Rivera"}
         app._texts_src_by_key = {"m": (mine, "Mine"), "t": (team, "Team"),
                                  "t2": (team2, "Team")}
         old = lambda: {"messages": [_msg("2026-12-01T09:00:00.1Z", "incoming")]}
