@@ -9712,6 +9712,21 @@ class CaseloadPanel:
 # Data-at-rest unlock dialogs (pre-root: their own temporary Tk)
 # ============================================================
 
+def _gui_handle_counts() -> str:
+    """'USER n / GDI n' Windows handles this process holds (the per-process
+    limit is ~10,000 each) — for diagnosing 'No more menus can be allocated'.
+    '' off Windows / on error."""
+    try:
+        import ctypes
+        k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        u32.GetGuiResources.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        h = k32.GetCurrentProcess()
+        return f"USER {u32.GetGuiResources(h, 1)} / GDI {u32.GetGuiResources(h, 0)}"
+    except Exception:
+        return ""
+
+
 def _center_tk(win, w: int, h: int) -> None:
     try:
         win.update_idletasks()
@@ -12643,6 +12658,41 @@ class App:
                     hover_color=("gray85", "gray25"),
                 )
 
+    # Editors kept alive at once. Each is a big widget tree (~300-500 Windows
+    # USER handles); keeping every opened one ran the app into Windows'
+    # per-process limit (~10,000) — the next editor then failed to create its
+    # first dropdown ("No more menus can be allocated") and drew half-empty.
+    _MAX_LIVE_EDITORS = 6
+
+    def _evict_old_editors(self, keep: str = "") -> None:
+        """Destroy the least-recently-opened editors beyond _MAX_LIVE_EDITORS.
+        Only when there are NO unsaved edits (an evicted action is rebuilt
+        from its saved copy, self._scenario_raw, the next time it's opened);
+        the unsaved-edits baseline is re-taken over the editors that remain."""
+        eds = getattr(self, "scenario_editors", None) or {}
+        if len(eds) <= self._MAX_LIVE_EDITORS or self._editor_is_dirty():
+            return
+        cur = getattr(self, "_current_scenario", None)
+        lru = getattr(self, "_editor_lru", [])
+        # Oldest first: editors never opened through the tab strip (built at
+        # save time) count as oldest.
+        order = [n for n in eds if n not in lru] + [n for n in lru if n in eds]
+        dropped = 0
+        for n in order:
+            if len(eds) <= self._MAX_LIVE_EDITORS:
+                break
+            if n in (keep, cur):
+                continue
+            ed = eds.pop(n)
+            try:
+                ed.frame.destroy()
+            except Exception:
+                pass
+            dropped += 1
+        if dropped:
+            self._editor_lru = [n for n in lru if n in eds]
+            self._editor_baseline = self._editor_signature()
+
     def _select_editor_scenario(self, name: str) -> None:
         """Swap the content frame to `name`'s editor and update the
         tab-button highlights. Replaces CTkTabview.set(). Builds the editor
@@ -12654,9 +12704,37 @@ class App:
             # the unsaved-edits baseline AFTER building so the freshly-built
             # (unedited) editor isn't mistaken for a change.
             was_clean = not self._editor_is_dirty()
-            self._build_one_editor(name, self.scenarios[name])
+            try:
+                self._build_one_editor(name, self.scenarios[name])
+            except Exception as e:
+                # e.g. Windows out of USER handles ("No more menus can be
+                # allocated"): free every other editor (when nothing is
+                # unsaved) and try once more.
+                self._append_log(f"Editor for {name!r} didn't build ({e}; "
+                                 f"{_gui_handle_counts()}, {len(self.scenario_editors)} "
+                                 "editor(s) open) — freeing other open editors "
+                                 "and retrying…", error=True)
+                if not was_clean:
+                    return
+                for n in [n for n in self.scenario_editors if n != name]:
+                    try:
+                        self.scenario_editors.pop(n).frame.destroy()
+                    except Exception:
+                        pass
+                # …and the failed build's half-made frame (editor_content
+                # holds only editor frames).
+                for w in list(self.editor_content.winfo_children()):
+                    try:
+                        w.destroy()
+                    except Exception:
+                        pass
+                self._editor_lru = []
+                self._build_one_editor(name, self.scenarios[name])
             if was_clean:
                 self._editor_baseline = self._editor_signature()
+        self._editor_lru = [n for n in getattr(self, "_editor_lru", [])
+                            if n != name] + [name]
+        self._evict_old_editors(keep=name)
         cur = getattr(self, "_current_scenario", None)
         if cur and cur != name and cur in self.scenario_editors:
             try:
