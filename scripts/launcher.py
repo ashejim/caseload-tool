@@ -10641,7 +10641,11 @@ class App:
             candidates.append(ec)
         for w in candidates:
             try:
-                if w.winfo_ismapped():
+                # Only GRID-managed panes: grid_remove()/grid() on a pane of a
+                # PanedWindow (the action editor's editor_content, since the
+                # master-detail split) re-attached it with grid at the
+                # PanedWindow's top-left — a small box over the action list.
+                if w.winfo_ismapped() and w.winfo_manager() == "grid":
                     w.grid_remove()
                     self._frozen_panes.append(w)
             except Exception:
