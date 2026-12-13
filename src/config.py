@@ -623,6 +623,11 @@ class Settings:
     # other courses get "Unidentified". Empty = the built-in default
     # (the team's course list in src/inbox_labeler.py).
     inbox_labeler_courses: str = ""
+    # Per-inbox settings (JSON list of {"folder", "courses": [..], "tag_ci"}):
+    # each inbox tags only ITS courses, and the CI first-name tag can be off
+    # (e.g. a program inbox: course tags only). Blank = one entry per
+    # inbox_labeler_folders, all with inbox_labeler_courses and CI tags.
+    inbox_labeler_inboxes: str = ""
     # Minutes between background passes while the app is open.
     inbox_labeler_interval_min: int = 5
     # Each pass looks back this many days, so mail that arrived while the

@@ -52,6 +52,66 @@ def parse_items(text: str, default: list) -> list:
     return items or list(default)
 
 
+def inboxes_from_settings(settings) -> list:
+    """Per-inbox labeler settings: [{"folder", "courses": [..], "tag_ci"}].
+    From settings.inbox_labeler_inboxes (JSON); when that's blank/invalid,
+    the legacy shared lists — every folder with the same courses + CI tags."""
+    import json as _json
+    raw = (getattr(settings, "inbox_labeler_inboxes", "") or "").strip()
+    out = []
+    if raw:
+        try:
+            for d in _json.loads(raw):
+                folder = str((d or {}).get("folder") or "").strip()
+                if not folder:
+                    continue
+                courses = [str(c).strip().upper() for c in d.get("courses") or []
+                           if str(c).strip()]
+                out.append({"folder": folder,
+                            "courses": courses or list(DEFAULT_COURSES),
+                            "tag_ci": bool(d.get("tag_ci", True))})
+        except (ValueError, TypeError, AttributeError):
+            out = []
+    if out:
+        return out
+    courses = parse_items(getattr(settings, "inbox_labeler_courses", ""),
+                          DEFAULT_COURSES)
+    return [{"folder": f, "courses": list(courses), "tag_ci": True}
+            for f in parse_items(getattr(settings, "inbox_labeler_folders", ""),
+                                 DEFAULT_FOLDERS)]
+
+
+def all_courses(inboxes: list) -> list:
+    """Every course any inbox labels (the roster scan / overlay set), in
+    first-seen order."""
+    seen = []
+    for ib in inboxes or []:
+        for c in ib.get("courses") or []:
+            if c not in seen:
+                seen.append(c)
+    return seen
+
+
+def labeler_courses(settings) -> list:
+    """all_courses() straight from settings."""
+    return all_courses(inboxes_from_settings(settings)) or list(DEFAULT_COURSES)
+
+
+def without_ci(result: dict) -> dict:
+    """The triage result with the CI first-name tags removed (an inbox with
+    CI tagging off): course tags only, a missing course still 'Unassigned',
+    Unidentified kept."""
+    students = result.get("students") or []
+    if not students:
+        return result
+    cats = []
+    for st in students:
+        c = st.get("course") or inbox_triage.UNASSIGNED_CATEGORY
+        if c not in cats:
+            cats.append(c)
+    return {**result, "categories": cats}
+
+
 def plan_categories(result: dict) -> list:
     """The apply policy: what actually gets written for a triage result.
     Name-only matches are review candidates, not labels — they get
@@ -101,9 +161,14 @@ def save_state(state: dict) -> None:
         json.dump(state, f, indent=0)
 
 
-def run_pass(*, folders: list, courses: list, lookback_days: float,
-             apply: bool = True, roster_path: Optional[Path] = None) -> dict:
-    """One labeling pass over `folders`. Returns a summary dict:
+def run_pass(*, folders: Optional[list] = None, courses: Optional[list] = None,
+             lookback_days: float, apply: bool = True,
+             roster_path: Optional[Path] = None,
+             inboxes: Optional[list] = None) -> dict:
+    """One labeling pass. ``inboxes`` = per-inbox settings ([{folder,
+    courses, tag_ci}], see inboxes_from_settings); without it, every one of
+    ``folders`` uses ``courses`` with CI tags (the legacy shape). Returns a
+    summary dict:
     ``{"scanned", "labeled", "identified", "review", "unidentified",
     "folder_errors": [str]}``.
 
@@ -119,6 +184,10 @@ def run_pass(*, folders: list, courses: list, lookback_days: float,
     """
     from src import outlook_inbox
 
+    if inboxes is None:
+        inboxes = [{"folder": f, "courses": list(courses or DEFAULT_COURSES),
+                    "tag_ci": True} for f in (folders or DEFAULT_FOLDERS)]
+    courses = all_courses(inboxes)
     rp = Path(roster_path or ROSTER_PATH)
     if not rp.exists():
         raise FileNotFoundError(
@@ -141,7 +210,13 @@ def run_pass(*, folders: list, courses: list, lookback_days: float,
             roster_iso = max(roster_iso, team_at[:19])
     except Exception:
         overlay_stats = None
-    index = inbox_triage.build_index(roster, courses)
+    indexes: dict = {}          # per inbox course set
+
+    def index_for(cs):
+        key = tuple(cs)
+        if key not in indexes:
+            indexes[key] = inbox_triage.build_index(roster, list(cs))
+        return indexes[key]
 
     since = dt.datetime.now() - dt.timedelta(days=lookback_days)
     now_iso = dt.datetime.now().isoformat(timespec="seconds")
@@ -151,7 +226,9 @@ def run_pass(*, folders: list, courses: list, lookback_days: float,
                "folder_errors": [], "l360_overlay": overlay_stats}
 
     with open(LOG_PATH, "a", encoding="utf-8") as log:
-        for fpath in folders:
+        for ib in inboxes:
+            fpath = ib["folder"]
+            index = index_for(ib["courses"])
             try:
                 folder = outlook_inbox.open_folder(fpath)
             except OSError as e:
@@ -170,6 +247,8 @@ def run_pass(*, folders: list, courses: list, lookback_days: float,
                     recheck = True
                 result = inbox_triage.triage(
                     index, info["sender_smtp"], info["sender_name"])
+                if not ib.get("tag_ci", True):
+                    result = without_ci(result)
                 summary["scanned"] += 1
                 summary[{inbox_triage.METHOD_EMAIL: "identified",
                          inbox_triage.METHOD_NAME: "review",

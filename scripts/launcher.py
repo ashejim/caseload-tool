@@ -14341,9 +14341,7 @@ class App:
             f"Learner360 reports {res.get('server_total')} rows")
         try:
             from src import inbox_labeler, inbox_triage, l360_roster
-            courses = inbox_labeler.parse_items(
-                getattr(self.settings, "inbox_labeler_courses", ""),
-                inbox_labeler.DEFAULT_COURSES)
+            courses = inbox_labeler.labeler_courses(self.settings)
             roster = (inbox_triage.load_roster(inbox_labeler.ROSTER_PATH)
                       if inbox_labeler.ROSTER_PATH.exists() else [])
             cov = l360_roster.compare_coverage(res.get("rows") or [], roster,
@@ -15772,9 +15770,7 @@ class App:
                         out["stored"] = history.replace_l360_team_roster(
                             res.get("rows") or [])
                         from src import inbox_labeler, inbox_triage, l360_roster
-                        courses = inbox_labeler.parse_items(
-                            getattr(self.settings, "inbox_labeler_courses", ""),
-                            inbox_labeler.DEFAULT_COURSES)
+                        courses = inbox_labeler.labeler_courses(self.settings)
                         rp = inbox_labeler.ROSTER_PATH
                         base = inbox_triage.load_roster(rp) if rp.exists() else []
                         rows, _at = history.load_l360_team_roster()
@@ -25773,30 +25769,69 @@ class App:
             wraplength=510, justify="left",
             text_color=("gray35", "gray70"), anchor="w",
         ).pack(fill="x", padx=44, pady=(0, 6))
-        lb_f_row = ctk.CTkFrame(dialog, fg_color="transparent")
-        lb_f_row.pack(fill="x", padx=44, pady=(0, 2))
-        ctk.CTkLabel(lb_f_row, text="Folders (comma-separated):").pack(
-            side="left")
-        labeler_folders_var = ctk.StringVar(value=(
-            getattr(self.settings, "inbox_labeler_folders", "")
-            or ", ".join(_il.DEFAULT_FOLDERS)))
-        ctk.CTkEntry(lb_f_row, textvariable=labeler_folders_var,
-                     width=250).pack(side="left", padx=(8, 0))
+        # One row per inbox: its folder, the courses tagged THERE, and
+        # whether the CI first-name tag is added (e.g. a program inbox: course
+        # tags only).
         ctk.CTkLabel(
             dialog,
-            text=("A mailbox name means its Inbox (top level only). Inbox "
-                  "subfolders work too — e.g. “UG Capstone IT, Students”."),
+            text=("Inboxes — a mailbox name means its Inbox (top level only); "
+                  "Inbox subfolders work too. Each inbox tags only its own "
+                  "courses; untick “Tag CI” for course tags only."),
             wraplength=510, justify="left",
             text_color=("gray35", "gray70"), anchor="w",
-        ).pack(fill="x", padx=44, pady=(0, 4))
-        lb_c_row = ctk.CTkFrame(dialog, fg_color="transparent")
-        lb_c_row.pack(fill="x", padx=44, pady=(0, 2))
-        ctk.CTkLabel(lb_c_row, text="Courses to label:").pack(side="left")
-        labeler_courses_var = ctk.StringVar(value=(
-            getattr(self.settings, "inbox_labeler_courses", "")
-            or ", ".join(_il.DEFAULT_COURSES)))
-        ctk.CTkEntry(lb_c_row, textvariable=labeler_courses_var,
-                     width=320).pack(side="left", padx=(8, 0))
+        ).pack(fill="x", padx=44, pady=(0, 2))
+        lb_rows_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+        lb_rows_frame.pack(fill="x", padx=44, pady=(0, 2))
+        lb_hdr = ctk.CTkFrame(lb_rows_frame, fg_color="transparent")
+        lb_hdr.pack(fill="x")
+        for _t, _w in (("Inbox / folder", 170), ("Courses", 190), ("Tag CI", 50)):
+            ctk.CTkLabel(lb_hdr, text=_t, width=_w, anchor="w",
+                         font=ctk.CTkFont(size=11, weight="bold")).pack(
+                side="left", padx=(0, 6))
+        lb_inbox_rows: list = []
+
+        def _lb_add_row(ib=None):
+            ib = ib or {"folder": "", "courses": [], "tag_ci": True}
+            fr = ctk.CTkFrame(lb_rows_frame, fg_color="transparent")
+            fr.pack(fill="x", pady=1)
+            fv = ctk.StringVar(value=ib.get("folder", ""))
+            cv = ctk.StringVar(value=", ".join(ib.get("courses") or []))
+            tv = ctk.BooleanVar(value=bool(ib.get("tag_ci", True)))
+            ctk.CTkEntry(fr, textvariable=fv, width=170,
+                         placeholder_text="e.g. UG Capstone IT").pack(
+                side="left", padx=(0, 6))
+            ctk.CTkEntry(fr, textvariable=cv, width=190,
+                         placeholder_text="e.g. C769, C964").pack(
+                side="left", padx=(0, 6))
+            ctk.CTkCheckBox(fr, text="", variable=tv, width=24).pack(
+                side="left", padx=(12, 0))
+            entry = (fr, fv, cv, tv)
+
+            def _rm():
+                fr.destroy()
+                if entry in lb_inbox_rows:
+                    lb_inbox_rows.remove(entry)
+            ctk.CTkButton(fr, text="✕", width=28, command=_rm,
+                          **SECONDARY_BTN_KWARGS).pack(side="left", padx=(10, 0))
+            lb_inbox_rows.append(entry)
+
+        for _ib in _il.inboxes_from_settings(self.settings):
+            _lb_add_row(_ib)
+        ctk.CTkButton(dialog, text="＋ Add inbox", width=110,
+                      command=lambda: _lb_add_row(),
+                      **SECONDARY_BTN_KWARGS).pack(anchor="w", padx=44,
+                                                   pady=(2, 4))
+
+        def _lb_collect() -> list:
+            out = []
+            for _fr, fv, cv, tv in lb_inbox_rows:
+                folder = fv.get().strip()
+                if not folder:
+                    continue
+                out.append({"folder": folder,
+                            "courses": _il.parse_items(cv.get(), []),
+                            "tag_ci": bool(tv.get())})
+            return out
         lb_i_row = ctk.CTkFrame(dialog, fg_color="transparent")
         lb_i_row.pack(fill="x", padx=44, pady=(4, 2))
         ctk.CTkLabel(lb_i_row, text="Check every:").pack(side="left")
@@ -25823,8 +25858,7 @@ class App:
         try:
             _lb_roster = _il.inbox_triage.load_roster(_il.ROSTER_PATH)
             _lb_sum = _il.inbox_triage.roster_summary(
-                _lb_roster, _il.parse_items(
-                    labeler_courses_var.get(), _il.DEFAULT_COURSES))
+                _lb_roster, _il.labeler_courses(self.settings))
             _lb_courses_txt = ", ".join(
                 f"{c} ({n})" for c, n in sorted(_lb_sum["courses"].items()))
             _lb_cis_txt = ", ".join(_lb_sum["cis"])
@@ -26193,8 +26227,15 @@ class App:
             # enabled/reconfigured labeler runs a pass right away.
             was_labeling = getattr(self.settings, "inbox_labeler_enabled", False)
             self.settings.inbox_labeler_enabled = bool(labeler_var.get())
-            self.settings.inbox_labeler_folders = labeler_folders_var.get().strip()
-            self.settings.inbox_labeler_courses = labeler_courses_var.get().strip()
+            import json as _json
+            _lb_inboxes = _lb_collect()
+            self.settings.inbox_labeler_inboxes = (
+                _json.dumps(_lb_inboxes) if _lb_inboxes else "")
+            # Legacy fields mirror the union (older code paths / downgrades).
+            self.settings.inbox_labeler_folders = ", ".join(
+                ib["folder"] for ib in _lb_inboxes)
+            self.settings.inbox_labeler_courses = ", ".join(
+                _il.all_courses(_lb_inboxes))
             self.settings.inbox_labeler_interval_min = _LB_INTERVALS.get(
                 labeler_interval_var.get().strip(), 5)
             if self.settings.inbox_labeler_enabled and not was_labeling:
@@ -29700,10 +29741,7 @@ class App:
             return None
         from src import inbox_labeler as il
         return {
-            "folders": il.parse_items(
-                getattr(s, "inbox_labeler_folders", ""), il.DEFAULT_FOLDERS),
-            "courses": il.parse_items(
-                getattr(s, "inbox_labeler_courses", ""), il.DEFAULT_COURSES),
+            "inboxes": il.inboxes_from_settings(s),
             "lookback_days": max(
                 1, int(getattr(s, "inbox_labeler_lookback_days", 3) or 3)),
             "interval_min": max(
@@ -30679,9 +30717,7 @@ class App:
             return
         from src import inbox_labeler as il
         if not courses:
-            courses = il.parse_items(
-                getattr(self.settings, "inbox_labeler_courses", ""),
-                il.DEFAULT_COURSES)
+            courses = il.labeler_courses(self.settings)
         self._append_log(
             "Roster scan: capturing " + ", ".join(courses)
             + " from the Any Course view… (the browser will drive itself "
