@@ -27689,6 +27689,12 @@ class App:
         """Synthetic filter-column key for a success-path step."""
         return f"sp:{course}:{step_id}"
 
+    # Synthetic step id of the per-course 'Due actions' column: the actions
+    # bound to the student's currently-Due steps (" | "-joined) — lets ONE
+    # batch filter ('contains <action>') cover an action bound to several
+    # situation steps.
+    SP_DUE_ACTIONS = "@due"
+
     def _success_paths(self) -> dict:
         """{course_code: SuccessPath} from scenarios.yaml (best-effort)."""
         try:
@@ -27726,6 +27732,8 @@ class App:
         for row in rows:
             for k in all_keys:
                 row[k] = SP_OFF_PATH
+            for nc in norm_paths:
+                row[self._sp_col(nc, self.SP_DUE_ACTIONS)] = ""
             sid = (row.get("StudentID") or "").strip()
             rc = self._norm_course(row.get("CourseCode") or "")
             entry = norm_paths.get(rc)
@@ -27745,6 +27753,9 @@ class App:
                 continue
             for st in computed:
                 row[self._sp_col(rc, st["id"])] = st["status"]
+            row[self._sp_col(rc, self.SP_DUE_ACTIONS)] = " | ".join(dict.fromkeys(
+                (st.get("action") or "").strip() for st in computed
+                if st["status"] == "due" and (st.get("action") or "").strip()))
 
     def _success_path_filter_options(self) -> list:
         """Success-path steps offered in the filter picker's Success-path
@@ -27753,6 +27764,9 @@ class App:
         out: list = []
         for course, path in self._success_paths().items():
             nc = self._norm_course(course)
+            out.append({"course": nc, "step_id": self.SP_DUE_ACTIONS,
+                        "label": "Due actions (any due step)",
+                        "column": self._sp_col(nc, self.SP_DUE_ACTIONS)})
             for st in path.steps:
                 out.append({
                     "course": nc,
@@ -30975,9 +30989,17 @@ class App:
                     # a filter like 'welcome step is none of done' can't pick
                     # the student again before the next caseload reload.
                     col = self._sp_col(self._norm_course(course), step.id)
+                    dcol = self._sp_col(self._norm_course(course), self.SP_DUE_ACTIONS)
                     for r in (self._caseload_rows or []):
                         if (r.get("StudentID") or "").strip() == sid and col in r:
                             r[col] = "done"
+                            # …and drop the action from 'Due actions' until
+                            # the next recompute (a batch filtering on it
+                            # mustn't pick the student again).
+                            if dcol in r:
+                                r[dcol] = " | ".join(
+                                    a for a in str(r[dcol]).split(" | ")
+                                    if a and a != name)
             if changed:
                 self._append_log(
                     "  ↳ Success Path: marked "
