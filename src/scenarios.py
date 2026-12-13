@@ -82,7 +82,7 @@ class EmailConfig:
     to: str = ""
     signature_file: str = ""
     inline_images: list[str] = field(default_factory=list)
-    cc_pm: bool = False
+    cc_pm: bool = True     # CC the Program Mentor — the default (PMs see all academic activity)
     # CC the student's ASSIGNED course instructor (ACI) — for course-cohort
     # actions, whose students belong to other CIs. The ACI's email comes from
     # the local directory (asked once per CI, Settings ▸ Manage ACI emails).
@@ -262,7 +262,7 @@ def _email_from_dict(d: Optional[dict]) -> Optional[EmailConfig]:
         to=d.get("to", ""),
         signature_file=d.get("signature_file", ""),
         inline_images=list(d.get("inline_images") or []),
-        cc_pm=bool(d.get("cc_pm", False)),
+        cc_pm=bool(d.get("cc_pm", True)),
         cc_aci=bool(d.get("cc_aci", False)),
         pick_template=bool(d.get("pick_template", False)),
         font_family=str(d.get("font_family", "") or ""),

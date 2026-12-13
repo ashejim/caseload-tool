@@ -2169,7 +2169,7 @@ class ScenarioEditor:
         cc_row = ctk.CTkFrame(frame, fg_color="transparent")
         cc_row.grid(row=6, column=0, columnspan=2, sticky="w",
                     padx=_OPT_INDENT, pady=(6, 4))
-        self.email_cc_pm_var = ctk.BooleanVar(value=False)
+        self.email_cc_pm_var = ctk.BooleanVar(value=True)   # CC PM by default
         _option_checkbox(
             cc_row, "CC Program Mentor",
             self.email_cc_pm_var,
@@ -2703,7 +2703,7 @@ class ScenarioEditor:
             self.email_images_entry.delete(0, "end")
             self.email_images_entry.insert(
                 0, ", ".join(d.get("inline_images") or []))
-            self.email_cc_pm_var.set(bool(d.get("cc_pm")))
+            self.email_cc_pm_var.set(bool(d.get("cc_pm", True)))
             self.email_cc_aci_var.set(bool(d.get("cc_aci")))
             self.email_pick_template_var.set(bool(d.get("pick_template")))
             self._set_addon_combo(d.get("addon") or "")
@@ -2717,7 +2717,7 @@ class ScenarioEditor:
             self.email_to_entry.delete(0, "end")
             self.email_signature_combo.set("")
             self.email_images_entry.delete(0, "end")
-            self.email_cc_pm_var.set(False)
+            self.email_cc_pm_var.set(True)
             self.email_cc_aci_var.set(False)
             self.email_pick_template_var.set(False)
             self._set_addon_combo("")
@@ -3260,7 +3260,7 @@ class ScenarioEditor:
             self.email_to_entry.delete(0, "end")
             self.email_signature_combo.set("")
             self.email_images_entry.delete(0, "end")
-            self.email_cc_pm_var.set(False)
+            self.email_cc_pm_var.set(True)
             self.email_cc_aci_var.set(False)
             self.email_pick_template_var.set(False)
             self.email_font_family_combo.set(EMAIL_FONT_DEFAULT_LABEL)
