@@ -6999,7 +6999,13 @@ class CaseloadPanel:
                 return "break"
             _kw = ("dry", "all", "passers", "archive", "roster")
             course = next((p.upper() for p in parts
-                           if p.lower() not in _kw), "C949")
+                           if p.lower() not in _kw and not p.isdigit()), "C949")
+            # "l360assess: C949 012345678" — refresh ONE student now.
+            sids = [p for p in parts if p.isdigit()]
+            if sids:
+                for sid in sids:
+                    self.app._refresh_one_assess(sid, course)
+                return "break"
             if "roster" in low:
                 source = "roster"
             elif "passers" in low or "archive" in low:
