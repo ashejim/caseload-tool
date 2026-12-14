@@ -110,6 +110,33 @@ def test_refresh_failure_keeps_stored_positions():
         history.course_assess_known, history.persist_course_assess = saved
 
 
+def test_refresh_one_joins_a_running_import():
+    """↻ on one student while the course watch runs: the student goes next
+    in the running import (not a 'try again' refusal) and the views update
+    when it finishes."""
+    from scripts import launcher
+    app = object.__new__(launcher.App)
+    logs = []
+    app._append_log = lambda msg, **k: logs.append(msg)
+    app._assess_target = lambda sid, course: ("w", "12000001", "p")
+    st = {"course": "C949", "targets": [("a", "1", "x"), ("b", "2", "y"), ("c", "3", "z")],
+          "i": 1, "dry": False}
+    app._cabg = st
+    app._start_course_assess = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("must not start a second import"))
+    app._refresh_one_assess("012000001", "c949")
+    assert st["targets"][1][1] == "12000001" and len(st["targets"]) == 4
+    assert len(st["also_finish"]) == 1 and "goes next" in logs[-1]
+    fired = []
+
+    class Root:
+        def after(self, ms, fn):
+            fired.append(fn)
+    launcher._run_on_finish(Root(), st)
+    assert fired == [st.get("also_finish") or fired[0]] or len(fired) == 1
+    assert "also_finish" not in st
+
+
 def test_row_matches_scenario_course():
     from scripts import launcher
     from src import scenarios as sc

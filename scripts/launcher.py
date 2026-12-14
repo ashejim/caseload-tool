@@ -9913,6 +9913,13 @@ def _run_on_finish(root, st) -> None:
             root.after(0, fn)
         except Exception:
             pass
+    # Extra callbacks from students added to a RUNNING import (↻ on one
+    # student while the course watch runs).
+    for extra in (st.pop("also_finish", None) or []) if isinstance(st, dict) else []:
+        try:
+            root.after(0, extra)
+        except Exception:
+            pass
 
 
 class App:
@@ -12046,23 +12053,43 @@ class App:
             self._append_log(f"Can't refresh {course} assessments for that "
                              "student — no ids stored for them yet.")
             return
-        self._append_log(f"Refreshing {course} assessments for one student "
-                         "(from the Learner360 panel)…")
+        self._append_log(f"Refreshing {course} assessments for one student…")
+
         def _done():
             # Recompute the viewer's columns / student info from the fresh
-            # record (else they show the old one until the next reload).
+            # record (else they show the old one until the next reload); the
+            # course-cohort view is built when opened, so rebuild it.
             try:
                 self._apply_derived_columns_to_rows()
                 self._refresh_caseload_panel()
             except Exception:
                 pass
+            p = getattr(self, "caseload_panel", None)
+            if p is not None and getattr(p, "_cohort_mode", False):
+                try:
+                    p._enter_cohort_mode(list(p._cohort_courses or [course]))
+                except Exception:
+                    pass
             self._push_overlay_snapshot()
             self._append_log(f"  ↳ {course} assessments refreshed for that "
                              "student.", success=True)
+        st = getattr(self, "_cabg", None)
+        if st and st.get("course") == course and not st.get("dry"):
+            # An import of this course is running (e.g. the course watch):
+            # put the student next in line instead of refusing.
+            done_ids = {str(x[1]).lstrip("0") for x in st["targets"][:st["i"]]}
+            if str(t[1]).lstrip("0") not in done_ids:
+                st["targets"].insert(st["i"], t)
+            st.setdefault("also_finish", []).append(_done)
+            self._append_log("  ↳ an assessment import is running — this "
+                             "student goes next in it; the views update when "
+                             "it finishes.")
+            return
         if not self._start_course_assess(course, targets=[t], full=True,
                                          on_finish=_done):
-            self._append_log("  …another assessment import is running — try "
-                             "again when it finishes.")
+            self._append_log("  …another assessment import (a different "
+                             "course) is running — try again when it "
+                             "finishes.", error=True)
 
     def _apply_overlay_setting(self) -> None:
         """Push the overlay on/off setting to the worker (startup + save)."""
