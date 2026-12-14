@@ -195,6 +195,10 @@ class ScenarioConfig:
     # steps whose `action` equals this scenario's name.
     record_only: bool = False
     marks_step: str = ""
+    # Placeholder action (a plan not built yet): firing it — single, selection
+    # or batch — sends / files / marks NOTHING; it loudly reports the students
+    # it found, with this message ("a 3rd-attempt plan is needed").
+    placeholder: str = ""
     # Single-action filtering: when non-empty, firing this action on a student
     # (or a hand-picked selection) GATES each student by these filter conditions
     # — students who don't match are reported + skipped, matching ones fire.
@@ -902,7 +906,8 @@ def load_scenarios(path: Path = SCENARIOS_YAML) -> dict[str, ScenarioConfig]:
         # scenario can be email-only or text-only too — OR record-only (no
         # channel, just logs a success-path support).
         if (not notes and cfg.get("email") is None and text is None
-                and not cfg.get("record_only") and not cfg.get("branches")):
+                and not cfg.get("record_only") and not cfg.get("branches")
+                and not cfg.get("placeholder")):
             raise ValueError(
                 f"Scenario {name!r} has no notes, email, text, or branches "
                 "defined")
@@ -919,6 +924,7 @@ def load_scenarios(path: Path = SCENARIOS_YAML) -> dict[str, ScenarioConfig]:
             panel_action=bool(cfg.get("panel_action", False)),
             record_only=bool(cfg.get("record_only", False)),
             marks_step=str(cfg.get("marks_step", "") or "").strip(),
+            placeholder=str(cfg.get("placeholder", "") or "").strip(),
             fire_filters=list(cfg.get("fire_filters") or []),
             branches=_branches_from_list(cfg.get("branches")),
             aliases=[str(a).strip() for a in (cfg.get("aliases") or [])

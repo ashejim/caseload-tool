@@ -60,7 +60,7 @@ _TEMPLATE_INSERT_VARS_ASSESS = [
 # Variables carrying assessment results — the batch-text review warns when a
 # text includes one (texts are less private than email).
 ASSESSMENT_VARS = ("prea_first_pct", "prea_last_pct", "oa_last_score",
-                   "oa_attempts")
+                   "oa_attempts", "oa1_score")
 
 
 def assessment_vars(row: dict) -> dict:
@@ -71,7 +71,13 @@ def assessment_vars(row: dict) -> dict:
         s = str(v if v is not None else "").strip()
         return f"{s}%" if s and s.replace(".", "", 1).isdigit() else ""
     used = str(row.get("OAUsed", "") if row else "").strip()
+    first_oa = str((row or {}).get("OAScores") or "").split("/")[0].strip()
     return {
+        # 2nd-attempt plan: {{oa1_score}} ('63%'), {{oa2_tier}} ('B'),
+        # {{oa2_tier_why}} (the reasons) — blank unless one OA fail.
+        "oa1_score": pct((row or {}).get("OA1Score") or first_oa),
+        "oa2_tier": str((row or {}).get("OA2Tier") or ""),
+        "oa2_tier_why": str((row or {}).get("OA2TierWhy") or ""),
         "prea_first_pct": pct((row or {}).get("PreAFirstPct")),
         "prea_last_pct": pct((row or {}).get("PreALastPct")),
         "oa_last_score": pct((row or {}).get("OALastScore")),

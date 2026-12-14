@@ -41,6 +41,17 @@ COURSE_RULES = {
                        "Passed (close)": 57, "Near miss": 46},
         # Pre-A topics that best predict passing (readiness block).
         "key_topics": {"recursion": "20700229", "big_o": "35400256"},
+        # 2nd-attempt plan tiers from the OA1 coaching report + score
+        # (D:/C949 handoff 2026-12-14; PROVISIONAL — re-evaluate with data).
+        #   A close miss: OA1 >= tier_a_min_score AND <= tier_a_max_below
+        #     competencies below Competent AND <= tier_a_max_topics topics.
+        #   C far miss: OA1 <= tier_c_max_score, OR every competency below
+        #     AND >= tier_c_min_topics topics.   B: everything else.
+        #   Raise one tier on a flag: first pre-A >= tier_flag_prea_at yet
+        #   OA1 failed; pre-A passed only after retakes.
+        "tier_a_min_score": 65, "tier_a_max_below": 2, "tier_a_max_topics": 4,
+        "tier_c_max_score": 59, "tier_c_min_topics": 7,
+        "tier_flag_prea_at": 96,
     },
 }
 
@@ -324,6 +335,65 @@ def rate_line(course: str, a: Optional[dict]) -> str:
             "that.")
 
 
+TIER_NAMES = {"A": "close miss — polish", "B": "middle — structured revision",
+              "C": "far miss — rebuild"}
+_TIER_LEVEL = {"A": "mid", "B": "bad", "C": "bad"}
+
+
+def oa2_tier(course: str, a: Optional[dict]) -> tuple:
+    """(tier, reasons) for a student preparing their 2nd OA attempt (exactly
+    one failed OA, no pass) — 'A' / 'B' / 'C' from the OA1 coaching report
+    (competencies below Competent, suggested topics) and score, raised one
+    tier by a flag. ('', []) otherwise / for courses without rules."""
+    r = rules_for(course)
+    if not r or not a or "tier_a_min_score" not in r:
+        return "", []
+    oa = a.get("oa") or {}
+    if oa.get("passed"):
+        return "", []
+    sits = [t for t in (a.get("attempts") or oa.get("sittings") or [])
+            if not t.get("passed")]
+    if len(sits) != 1 or (oa.get("used") or len(sits)) != 1:
+        return "", []
+    t1 = sits[0]
+    score = t1.get("score")
+    comps = t1.get("comps") or []
+    below = sum(1 for c in comps
+                if str(c.get("rating") or "") not in ("Competent", "Exemplary"))
+    n_topics = len(t1.get("topics") or [])
+    why = []
+    if score is not None:
+        why.append(f"OA1 {score}")
+    if comps:
+        why.append(f"{below} of {len(comps)} competencies below Competent")
+        why.append(f"{n_topics} suggested topic(s)")
+    else:
+        why.append("no OA1 coaching report yet")
+    if (score is not None and score <= r["tier_c_max_score"]) or (
+            comps and below == len(comps) and n_topics >= r["tier_c_min_topics"]):
+        tier = "C"
+    elif (score is not None and score >= r["tier_a_min_score"] and comps
+          and below <= r["tier_a_max_below"]
+          and n_topics <= r["tier_a_max_topics"]):
+        tier = "A"
+    else:
+        tier = "B"
+    pre = a.get("pre") or {}
+    flags = []
+    fp = (pre.get("first") or {}).get("pct")
+    if fp is not None and fp >= r["tier_flag_prea_at"]:
+        flags.append(f"first pre-A {fp}% yet OA1 failed")
+    if pre.get("retake_pass"):
+        flags.append("pre-A passed only after retakes")
+    if flags and tier != "C":
+        raised = {"A": "B", "B": "C"}[tier]
+        why.append(f"raised {tier}→{raised}: " + "; ".join(flags))
+        tier = raised
+    elif flags:
+        why.append("flag: " + "; ".join(flags))
+    return tier, why
+
+
 def readiness_lines(course: str, a: Optional[dict], topics: Optional[dict] = None,
                     *, days_since_first_pre: Optional[int] = None,
                     fields: Optional[dict] = None) -> list:
@@ -343,6 +413,10 @@ def readiness_lines(course: str, a: Optional[dict], topics: Optional[dict] = Non
         out.append(("OA approval requested" + (f" — suggestion: {v} ({why})"
                                                if v else ""),
                     _APPROVAL_LEVEL.get(v, "mid")))
+    tier, tier_why = oa2_tier(course, a)
+    if tier:
+        out.append((f"2nd-attempt plan: Tier {tier} ({TIER_NAMES[tier]}) — "
+                     + "; ".join(tier_why), _TIER_LEVEL[tier]))
     if seg:
         out.append((f"Readiness: {seg}", _LEVEL.get(seg, "")))
         g = guidance(course, seg)

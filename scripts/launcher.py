@@ -1380,6 +1380,7 @@ class ScenarioEditor:
         # a GUI re-save doesn't strip them off a (hand-authored) record-only
         # action.
         self._record_only = getattr(scenario, "record_only", False)
+        self._placeholder = getattr(scenario, "placeholder", "") or ""
         self._marks_step = getattr(scenario, "marks_step", "")
         # Passive round-trip: former names this action was renamed from. Not
         # editable in the UI — maintained by _save_yaml's rename handling — but
@@ -3324,6 +3325,8 @@ class ScenarioEditor:
         # Re-emit record-only fields (no editor UI) so they survive a GUI save.
         if getattr(self, "_record_only", False):
             out["record_only"] = True
+        if getattr(self, "_placeholder", ""):
+            out["placeholder"] = self._placeholder
         if getattr(self, "_marks_step", ""):
             out["marks_step"] = self._marks_step
         if getattr(self, "_aliases", None):
@@ -10905,6 +10908,8 @@ class App:
         action — it records a Success Path support and sends nothing — to set it
         apart from send actions at a glance (button + panel menus)."""
         name = getattr(sc, "name", "") or ""
+        if getattr(sc, "placeholder", ""):
+            return f"🚧 {name}"           # finds students, sends nothing yet
         return f"✎ {name}" if getattr(sc, "record_only", False) else name
 
     def _color_for_scenario(self, name: str) -> Optional[str]:
@@ -17394,6 +17399,11 @@ class App:
                 scenario, prenav_student_id, course_hint or override,
                 prenav_label or prenav_query)
             return
+        if getattr(scenario, "placeholder", ""):
+            row = self._row_for_student(prenav_student_id, prenav_label or "")
+            self._placeholder_alert(scenario, [row] if row else [],
+                                    who=prenav_label or prenav_query)
+            return
 
         # Action branching: the concrete channels depend on which branch the
         # student matches, so ALL pre-flights (Mongoose/Salesforce login +
@@ -17929,6 +17939,35 @@ class App:
                     # off), surface the browser so the user sees the filled form.
                     raise_on_review=True,
                 )
+
+    def _placeholder_alert(self, scenario: ScenarioConfig, rows: list,
+                           who: str = "") -> None:
+        """A placeholder action fired: send nothing, and say LOUDLY who it
+        found — the plan for them still has to be built."""
+        rows = [r for r in rows or [] if r]
+        names = [str(r.get("Name") or r.get("StudentID") or "?") for r in rows]
+        if not names and who:
+            names = [who]
+        msg = scenario.placeholder
+        if not names:
+            self._append_log(f"🚧 {scenario.name!r} (placeholder): no students "
+                             "found — nothing to do yet.")
+            return
+        self._append_log(
+            f"🚨 {scenario.name!r} is a PLACEHOLDER — {len(names)} student(s) "
+            f"found: {', '.join(names[:15])}{' …' if len(names) > 15 else ''}. "
+            f"{msg} Nothing was sent.", error=True)
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        except Exception:
+            pass
+        ask_yes_no_topmost(
+            self.root, f"🚧 {scenario.name} — not built yet",
+            f"{len(names)} student(s) need this plan:\n\n  • "
+            + "\n  • ".join(names[:20]) + ("\n  …" if len(names) > 20 else "")
+            + f"\n\n{msg}\n\nNothing was sent, filed or marked.",
+            yes_label="OK", no_label="Close")
 
     def _fire_record_only(self, scenario: ScenarioConfig, student_id: str,
                           course_raw: str, who: str) -> None:
@@ -19806,6 +19845,9 @@ class App:
             [r for r in rows if self._row_matches_scenario_course(scenario, r)],
             f"{scenario.name!r}")
         matched = caseload_filter.apply_filters(eval_filters, rows)
+        if getattr(scenario, "placeholder", ""):
+            self._placeholder_alert(scenario, matched)
+            return None
         if not matched:
             messagebox.showinfo(
                 "No matches",
@@ -21291,6 +21333,17 @@ class App:
             return
         # Where are they NOW (an OA failed since the last import)?
         self._refresh_positions(rows, f"{scenario.name!r}")
+        if getattr(scenario, "placeholder", ""):
+            kept = rows
+            if scenario.batch is not None:
+                from src import contextual_actions
+                try:
+                    kept = contextual_actions.gate_rows(
+                        scenario.batch.filters or [], rows)
+                except Exception:
+                    kept = rows
+            self._placeholder_alert(scenario, kept)
+            return
         if scenario.batch is not None:
             # Contextual actions: run a BATCH action on the hand-picked
             # students. Its batch conditions decide which of them are
@@ -22023,6 +22076,9 @@ class App:
         # (skip a stage once it's behind them): 0 = no OA result yet, N = N
         # failed attempts so far, 9 = passed. Blank without assessment data.
         r["OAStage"] = prep_segments.oa_stage(a or None)
+        _tier, _tier_why = prep_segments.oa2_tier(course, a or None)
+        r["OA2Tier"] = _tier
+        r["OA2TierWhy"] = "; ".join(_tier_why)
         r["PreARateLine"] = prep_segments.rate_line(course, a or None)
         r["AssessAsOf"] = (a or {}).get("as_of") or ""
 

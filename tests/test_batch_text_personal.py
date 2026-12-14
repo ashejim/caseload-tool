@@ -61,10 +61,11 @@ def test_assessment_score_variables():
            "OALastScore": 70, "OAUsed": 2, "StudyFocus": "Recursion (base case)"}
     v = assessment_vars(row)
     assert v == {"prea_first_pct": "82%", "prea_last_pct": "90%",
-                 "oa_last_score": "70%", "oa_attempts": "2"}
+                 "oa_last_score": "70%", "oa_attempts": "2",
+                 "oa1_score": "", "oa2_tier": "", "oa2_tier_why": ""}
     assert assessment_vars({"PreAFirstPct": "", "OAUsed": ""}) == {
         "prea_first_pct": "", "prea_last_pct": "", "oa_last_score": "",
-        "oa_attempts": ""}
+        "oa_attempts": "", "oa1_score": "", "oa2_tier": "", "oa2_tier_why": ""}
     ctx = launcher.App._ctx_from_csv_row(None, row)          # email variables
     assert ctx["prea_first_pct"] == "82%" and ctx["oa_attempts"] == "2"
     app = object.__new__(launcher.App)
