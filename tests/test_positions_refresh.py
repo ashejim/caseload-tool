@@ -71,15 +71,19 @@ def _app(rows, fetch_res, stored_after):
 def test_refresh_moves_a_student_who_failed_the_oa():
     from scripts import launcher
     from src import history
-    saved = (history.course_assess_known, history.persist_course_assess)
+    saved = (history.course_assess_known, history.persist_course_assess,
+             history.course_assess_recent)
     history.course_assess_known = lambda course: {}
+    history.course_assess_recent = lambda course, days=2: {"99"}   # 99: stored recently
     persisted = []
     history.persist_course_assess = lambda course, by: persisted.append((course, by)) or {}
     try:
         rows = [{"StudentID": "12", "Name": "Ann Lee", "CourseCode": "C949",
                  "OAStage": "0", "PrepSegment": "Strong"},
                 {"StudentID": "13", "Name": "Bo Kim", "CourseCode": "C769",
-                 "OAStage": "", "PrepSegment": ""}]
+                 "OAStage": "", "PrepSegment": ""},
+                {"StudentID": "99", "Name": "Cy Day", "CourseCode": "C949",
+                 "OAStage": "0", "PrepSegment": "Strong"}]
         app, calls = _app(rows, {"ok": True, "by_student": {"12": {}}},
                           {"12": {"OAStage": "1", "PrepSegment": "OA fail #1 near"}})
         app._refresh_positions(rows, "test")
@@ -90,13 +94,16 @@ def test_refresh_moves_a_student_who_failed_the_oa():
         app._refresh_positions(rows, "again")              # fresh → not re-fetched
         assert calls == [("C949", ["12"])] and not app.logs
     finally:
-        history.course_assess_known, history.persist_course_assess = saved
+        (history.course_assess_known, history.persist_course_assess,
+         history.course_assess_recent) = saved
 
 
 def test_refresh_failure_keeps_stored_positions():
     from src import history
-    saved = (history.course_assess_known, history.persist_course_assess)
+    saved = (history.course_assess_known, history.persist_course_assess,
+             history.course_assess_recent)
     history.course_assess_known = lambda course: {}
+    history.course_assess_recent = lambda course, days=2: set()
     history.persist_course_assess = lambda course, by: (_ for _ in ()).throw(
         AssertionError("must not persist"))
     try:
@@ -107,7 +114,8 @@ def test_refresh_failure_keeps_stored_positions():
         assert rows[0]["PrepSegment"] == "Strong"
         assert any("using the stored ones" in m for m in app.logs)
     finally:
-        history.course_assess_known, history.persist_course_assess = saved
+        (history.course_assess_known, history.persist_course_assess,
+         history.course_assess_recent) = saved
 
 
 def test_refresh_one_joins_a_running_import():
@@ -146,6 +154,12 @@ def test_row_matches_scenario_course():
                                                 "value": "C949"}])])
     assert app._row_matches_scenario_course(scn, {"CourseCode": "C949"})
     assert not app._row_matches_scenario_course(scn, {"CourseCode": "C769"})
+    # an action that names no course (e.g. 'Remaining CUs is D502') never
+    # triggers the C949 position check
+    d502 = sc.ScenarioConfig(name="D502 welcome", hotkey="", close_tab_after=False,
+                             batch=sc.BatchConfig(filters=[
+                                 {"column": "Remaining CUs", "op": "is", "value": "D502"}]))
+    assert not app._row_matches_scenario_course(d502, {"CourseCode": "C949"})
 
 
 def main():

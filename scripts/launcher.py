@@ -11922,8 +11922,10 @@ class App:
 
     def _row_matches_scenario_course(self, scenario, row) -> bool:
         """Does the row's course appear in the action's filters / branch
-        conditions ('Course Code is C949')? True when the action names no
-        course (then every row could be routed)."""
+        conditions ('Course Code is C949')? False when the action names no
+        course — the position re-check is only for actions explicitly about a
+        course with assessment rules (a D502 batch must not re-import C949
+        students)."""
         want = set()
         conds = list(getattr(getattr(scenario, "batch", None), "filters", None) or [])
         for b in getattr(scenario, "branches", None) or []:
@@ -11933,7 +11935,7 @@ class App:
             if col == "coursecode" and str(c.get("op", "")) in ("is", "is any of"):
                 want.update(v.strip().upper() for v in str(c.get("value", "")).split(","))
         if not want:
-            return True
+            return False
         return self._norm_course_code(row.get("CourseCode") or "") in want
 
     @staticmethod
@@ -11958,6 +11960,9 @@ class App:
     # refreshed this recently (seconds), and for very large sets.
     _POSITION_FRESH_S = 15 * 60
     _POSITION_MAX = 40
+    # …and when the stored record itself is this recent (days) — the daily
+    # course watch keeps the caseload current, so usually nothing to fetch.
+    _POSITION_STORED_DAYS = 0.5
 
     def _refresh_positions(self, rows, what: str = "") -> None:
         """Before a course-assessment-aware action routes or sends (C949 …):
@@ -11971,6 +11976,7 @@ class App:
                 and not r.get("_offcaseload") and not r.get("_archived")]
         stamp = self.__dict__.setdefault("_pos_refreshed", {})
         now = time.time()
+        recent: dict = {}             # course -> sids stored recently
         by_course: dict = {}
         for r in rows:
             course = self._norm_course_code(r.get("CourseCode") or "")
@@ -11978,6 +11984,15 @@ class App:
             if not (course and sid) or not prep_segments.rules_for(course):
                 continue
             if now - stamp.get((course, sid), 0) < self._POSITION_FRESH_S:
+                continue
+            if course not in recent:
+                try:
+                    recent[course] = {str(x).lstrip("0") for x in
+                                      history.course_assess_recent(
+                                          course, days=self._POSITION_STORED_DAYS)}
+                except Exception:
+                    recent[course] = set()
+            if sid in recent[course]:
                 continue
             t = self._assess_target(sid, course)
             if t:
@@ -17551,7 +17566,8 @@ class App:
                     "(right-click), use Find first, or open the student's "
                     "record first.", error=True)
                 return
-            self._refresh_positions([row], f"routing {scenario.name!r}")
+            if self._row_matches_scenario_course(scenario, row):
+                self._refresh_positions([row], f"routing {scenario.name!r}")
             branch, _bidx = self._match_branch(scenario, row)
             who = chosen_name or self._row_name_and_query(row)[0] or "this student"
             if branch is None:
@@ -21379,8 +21395,11 @@ class App:
                              "student (double-click) to act on them "
                              "individually.")
             return
-        # Where are they NOW (an OA failed since the last import)?
-        self._refresh_positions(rows, f"{scenario.name!r}")
+        # Where are they NOW (an OA failed since the last import)? Only for
+        # actions about a course with assessment rules (C949).
+        self._refresh_positions(
+            [r for r in rows if self._row_matches_scenario_course(scenario, r)],
+            f"{scenario.name!r}")
         if getattr(scenario, "placeholder", ""):
             kept = rows
             if scenario.batch is not None:
