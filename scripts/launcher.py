@@ -20446,6 +20446,10 @@ class App:
             eff, confirmed, body_overrides, addr_overrides, email_skip = \
                 self._review_emails(eff, rows, prompt_vars, summary)
             if confirmed is None:
+                if getattr(self, "_addon_none_ready", False):
+                    self._append_log("  (nobody in this branch was ready — "
+                                     "moving on.)")
+                    return True
                 return False
         else:
             confirmed = prompt_batch_review(
@@ -22740,8 +22744,12 @@ class App:
         action: when some are unchecked and the action also files a note/text,
         the user is asked whether to skip just the email or drop them entirely."""
         from src import outlook_email
+        self._addon_none_ready = False
         rows = self._prepare_addon_rows(scenario, rows)
         if not rows:
+            # Not a user cancel: the add-on skipped everyone (logged) — a
+            # branched batch moves on to its next branch.
+            self._addon_none_ready = True
             return scenario, None, {}, {}, set()
         user_info = outlook_email.get_user_info()
         self._append_log(

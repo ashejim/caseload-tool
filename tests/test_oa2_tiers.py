@@ -41,6 +41,8 @@ def test_tiers_follow_the_handoff_rules():
     assert t(70, [C, C, A_], 3, pre_first=97) == "B"      # flag raises A→B
     assert t(66, [C, A_, A_], 5, retake=True) == "C"      # flag raises B→C
     assert t(71, [], 0) == "B"                            # no report yet
+    tier, why = ps.oa2_tier("C949", _a(None, [], 0))      # roster-only fail
+    assert tier == "" and "no OA1 score yet" in why[0]
     assert ps.oa2_tier("C949", _a(70, [C], 1, used=2)) == ("", [])  # not 2nd attempt
     assert ps.oa2_tier("C769", _a(70, [C], 1)) == ("", [])          # no rules
 
@@ -101,6 +103,30 @@ def test_selection_fire_on_a_placeholder_only_alerts():
     app._fire_on_selected(scn, [{"Name": "Ann", "OAStage": "2"},
                                 {"Name": "Bo", "OAStage": "1"}])
     assert found == [["Ann"]]
+
+
+def test_branch_with_nobody_ready_moves_on_but_cancel_stops():
+    from scripts import launcher
+    from src import scenarios as sc
+    app = object.__new__(launcher.App)
+    app.course_var = types.SimpleNamespace(get=lambda: "")
+    app._collect_prompt_vars = lambda eff: {}
+    app._is_text_only = lambda eff: False
+    app._append_log = lambda *a, **k: None
+    eff = sc.ScenarioConfig(name="plan", hotkey="", close_tab_after=False,
+                            email=sc.EmailConfig(subject="x", body_html_file="x.html"))
+
+    def review_none_ready(e, rows, pv, summary):
+        app._addon_none_ready = True
+        return e, None, {}, {}, set()
+
+    def review_cancel(e, rows, pv, summary):
+        app._addon_none_ready = False
+        return e, None, {}, {}, set()
+    app._review_emails = review_none_ready
+    assert app._run_branch_group(eff, [{"Name": "A"}], "batch") is True
+    app._review_emails = review_cancel
+    assert app._run_branch_group(eff, [{"Name": "A"}], "batch") is False
 
 
 def main():

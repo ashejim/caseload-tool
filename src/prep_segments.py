@@ -357,6 +357,11 @@ def oa2_tier(course: str, a: Optional[dict]) -> tuple:
         return "", []
     t1 = sits[0]
     score = t1.get("score")
+    if score is None:
+        # Known only from the roster (no imported result): no tier — the
+        # plan would quote a blank score and the worksheet has no report.
+        return "", ["no OA1 score yet — refresh the assessment record "
+                    "(↻ in the Assessments box)"]
     comps = t1.get("comps") or []
     below = sum(1 for c in comps
                 if str(c.get("rating") or "") not in ("Competent", "Exemplary"))
@@ -417,6 +422,9 @@ def readiness_lines(course: str, a: Optional[dict], topics: Optional[dict] = Non
     if tier:
         out.append((f"2nd-attempt plan: Tier {tier} ({TIER_NAMES[tier]}) — "
                      + "; ".join(tier_why), _TIER_LEVEL[tier]))
+    elif tier_why:
+        out.append(("2nd-attempt plan: no tier yet — " + "; ".join(tier_why),
+                    "mid"))
     if seg:
         out.append((f"Readiness: {seg}", _LEVEL.get(seg, "")))
         g = guidance(course, seg)
