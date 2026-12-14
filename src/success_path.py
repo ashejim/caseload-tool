@@ -451,6 +451,18 @@ def compute_steps(steps, row, events, fields=None, *, today=None,
         ctx.update(fields)
     for _sid, _d in (dates or {}).items():
         ctx[f"{_sid} done"] = _d
+    # '<stage> done' = when ANY step of that stage was done (latest) — for a
+    # gate that waits after whichever branch ran (e.g. 'OA fail #1 done is on
+    # or before today-7d' after the near OR far follow-up). A step id of the
+    # same name wins.
+    _stage_done: dict = {}
+    for _st in steps:
+        _d = (dates or {}).get(_st.id)
+        _stg = getattr(_st, "stage", "") or ""
+        if _d and _stg and _d > _stage_done.get(_stg, ""):
+            _stage_done[_stg] = _d
+    for _stg, _d in _stage_done.items():
+        ctx.setdefault(f"{_stg} done", _d)
     events = events or {}
     headers = list(ctx.keys())
 

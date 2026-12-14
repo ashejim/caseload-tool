@@ -11902,6 +11902,132 @@ class App:
         self._append_log(f"Learner360 list: deleted column set “{name}”.")
         self._push_overlay_snapshot()
 
+    def _row_matches_scenario_course(self, scenario, row) -> bool:
+        """Does the row's course appear in the action's filters / branch
+        conditions ('Course Code is C949')? True when the action names no
+        course (then every row could be routed)."""
+        want = set()
+        conds = list(getattr(getattr(scenario, "batch", None), "filters", None) or [])
+        for b in getattr(scenario, "branches", None) or []:
+            conds += list(b.conditions or [])
+        for c in conds:
+            col = str(c.get("column", "")).replace(" ", "").lower()
+            if col == "coursecode" and str(c.get("op", "")) in ("is", "is any of"):
+                want.update(v.strip().upper() for v in str(c.get("value", "")).split(","))
+        if not want:
+            return True
+        return self._norm_course_code(row.get("CourseCode") or "") in want
+
+    @staticmethod
+    def _assess_target(sid: str, course: str):
+        """(wgu_id, student_id, pidm) for the assessment import, or None when
+        no Learner360 ids are stored for the student."""
+        n = str(sid or "").strip().lstrip("0")
+        if not n:
+            return None
+        try:
+            for r in history.load_l360_cohort(course, include_departed=True):
+                if str(r["student_id"]).lstrip("0") == n and r.get("pidm"):
+                    return (r.get("wgu_id") or "", r["student_id"], r["pidm"])
+            for w, s_, p_ in history.l360_plan_targets(max_age_days=3650):
+                if str(s_).lstrip("0") == n and p_:
+                    return (w, s_, p_)
+        except Exception:
+            return None
+        return None
+
+    # Re-checking a student's assessment position is skipped when it was
+    # refreshed this recently (seconds), and for very large sets.
+    _POSITION_FRESH_S = 15 * 60
+    _POSITION_MAX = 40
+
+    def _refresh_positions(self, rows, what: str = "") -> None:
+        """Before a course-assessment-aware action routes or sends (C949 …):
+        re-import the students' OA / pre-A attempts so the routing sees where
+        they are NOW (an OA failed since the last import moves them off the
+        pre-A follow-up), then recompute the derived columns / success path.
+        Incremental, read-only, a few seconds per student; best-effort — on any
+        problem the stored positions are used (logged)."""
+        from src import prep_segments
+        rows = [r for r in (rows or []) if r and not r.get("_cohort")
+                and not r.get("_offcaseload") and not r.get("_archived")]
+        stamp = self.__dict__.setdefault("_pos_refreshed", {})
+        now = time.time()
+        by_course: dict = {}
+        for r in rows:
+            course = self._norm_course_code(r.get("CourseCode") or "")
+            sid = str(r.get("StudentID") or "").strip().lstrip("0")
+            if not (course and sid) or not prep_segments.rules_for(course):
+                continue
+            if now - stamp.get((course, sid), 0) < self._POSITION_FRESH_S:
+                continue
+            t = self._assess_target(sid, course)
+            if t:
+                by_course.setdefault(course, []).append((r, sid, t))
+        n = sum(len(v) for v in by_course.values())
+        if not n:
+            return
+        if getattr(self, "_cabg", None):
+            self._append_log("  ↳ an assessment import is running — using the "
+                             "stored OA / pre-A positions.")
+            return
+        if n > self._POSITION_MAX:
+            self._append_log(f"  ↳ {n} students — too many to re-check now; "
+                             "using the stored OA / pre-A positions.")
+            return
+        self._append_log(f"Checking current OA / pre-A positions for {n} "
+                         f"student(s){' before ' + what if what else ''}…")
+        before = {id(r): (r.get("OAStage"), r.get("PrepSegment"))
+                  for items in by_course.values() for r, _s, _t in items}
+        stored = 0
+        for course, items in by_course.items():
+            try:
+                known = history.course_assess_known(course)
+            except Exception:
+                known = None
+            box: dict = {}
+            self.worker.submit_course_assess_fetch(
+                course, [t for _r, _s, t in items],
+                lambda res, b=box: b.update(res=res), known=known)
+            self._pump_while(lambda: "res" not in box,
+                             timeout=30 + 8 * len(items))
+            res = box.get("res")
+            if not res or res.get("error"):
+                self._append_log(
+                    f"  ↳ couldn't re-check {course} positions ("
+                    + (str((res or {}).get("error"))[:100] if res else "timed out")
+                    + ") — using the stored ones.", error=True)
+                continue
+            try:
+                history.persist_course_assess(course, res.get("by_student") or {})
+                stored += len(items)
+                for _r, sid, _t in items:
+                    stamp[(course, sid)] = now
+            except Exception as e:
+                self._append_log(f"  ↳ couldn't save {course} positions: {e}",
+                                 error=True)
+        if not stored:
+            return
+        try:
+            self._apply_derived_columns_to_rows()
+        except Exception:
+            pass
+        moved = []
+        for items in by_course.values():
+            for r, _s, _t in items:
+                if before.get(id(r)) != (r.get("OAStage"), r.get("PrepSegment")):
+                    moved.append(f"{r.get('Name') or 'a student'} → "
+                                 f"{r.get('PrepSegment') or '?'}")
+        self._append_log(
+            f"  ↳ positions checked ({stored}): "
+            + (f"{len(moved)} changed — " + "; ".join(moved[:8])
+               + (" …" if len(moved) > 8 else "") if moved else "no changes")
+            + ".", success=not moved)
+        try:
+            self._refresh_caseload_panel()
+        except Exception:
+            pass
+
     def _refresh_one_assess(self, sid: str, course: str) -> None:
         """↻ in the Learner360 panel: re-import one student's assessments for
         ``course`` (attempts, scores, coaching, pre-A), then refresh the
@@ -11910,20 +12036,7 @@ class App:
         course = course.strip().upper()
         if not _re.fullmatch(r"[A-Z]{1,2}\d{3}", course):
             return
-        n = sid.strip().lstrip("0")
-        t = None
-        try:
-            for r in history.load_l360_cohort(course, include_departed=True):
-                if str(r["student_id"]).lstrip("0") == n and r.get("pidm"):
-                    t = (r.get("wgu_id") or "", r["student_id"], r["pidm"])
-                    break
-            if t is None:
-                for w, s, p in history.l360_plan_targets(max_age_days=3650):
-                    if str(s).lstrip("0") == n and p:
-                        t = (w, s, p)
-                        break
-        except Exception:
-            t = None
+        t = self._assess_target(sid, course)
         if t is None:
             self._append_log(f"Can't refresh {course} assessments for that "
                              "student — no ids stored for them yet.")
@@ -17380,6 +17493,7 @@ class App:
                     "(right-click), use Find first, or open the student's "
                     "record first.", error=True)
                 return
+            self._refresh_positions([row], f"routing {scenario.name!r}")
             branch, _bidx = self._match_branch(scenario, row)
             who = chosen_name or self._row_name_and_query(row)[0] or "this student"
             if branch is None:
@@ -19687,6 +19801,10 @@ class App:
         # original `filters` keep the visible "Task N" column for the safety
         # check above + the review display below; only evaluation is routed).
         eval_filters = [caseload_filter.rewrite_task_filter(f) for f in filters]
+        # Where are the students NOW (an OA failed since the last import)?
+        self._refresh_positions(
+            [r for r in rows if self._row_matches_scenario_course(scenario, r)],
+            f"{scenario.name!r}")
         matched = caseload_filter.apply_filters(eval_filters, rows)
         if not matched:
             messagebox.showinfo(
@@ -20272,6 +20390,9 @@ class App:
             if not rows:
                 self._append_log("Batch aborted: couldn't load caseload rows.")
                 return
+        self._refresh_positions(
+            [r for r in rows if self._row_matches_scenario_course(scenario, r)],
+            f"{scenario.name!r}")
         # The action's own batch filters (e.g. 'Course Code is C949' + 'welcome
         # step is none of done') narrow the caseload BEFORE branch routing —
         # otherwise a re-run re-targets students it already reached, and a
@@ -21168,6 +21289,8 @@ class App:
                              "student (double-click) to act on them "
                              "individually.")
             return
+        # Where are they NOW (an OA failed since the last import)?
+        self._refresh_positions(rows, f"{scenario.name!r}")
         if scenario.batch is not None:
             # Contextual actions: run a BATCH action on the hand-picked
             # students. Its batch conditions decide which of them are
@@ -23194,8 +23317,9 @@ class App:
                 messagebox.showerror("Course add-on", msg)
             return None
         sid = str(student_ctx.get("student_id") or "").strip()
+        hkey = getattr(spec, "history", "") or name
         try:
-            previous = history.addon_sends_for(name, sid) if sid else []
+            previous = history.addon_sends_for(hkey, sid) if sid else []
         except Exception:
             previous = []
         self._append_log(f"🧩 {spec.title}: preparing for {who}…")
@@ -23207,6 +23331,7 @@ class App:
         self._pump_while(th.is_alive, timeout=spec.timeout + 15)
         th.join(1)
         res = box.get("res") or {"ok": False, "error": "didn't finish in time"}
+        res["_history_key"] = hkey
         if res.get("ok"):
             self._append_log(f"🧩 {who}: {res.get('summary') or 'ready'}"
                              + (f" — {len(res.get('attachments') or [])} attachment(s)"
@@ -23228,7 +23353,8 @@ class App:
         try:
             from src import history
             history.record_addon_send(
-                email_cfg.addon, student_ctx.get("course_code", ""),
+                res.get("_history_key") or email_cfg.addon,
+                student_ctx.get("course_code", ""),
                 str(student_ctx.get("student_id") or ""), status,
                 res.get("record") or {}, res.get("summary") or "")
         except Exception as e:

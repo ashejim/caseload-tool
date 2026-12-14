@@ -847,6 +847,10 @@ class AddonSpec:
     command: list = field(default_factory=list)
     params: dict = field(default_factory=dict)
     timeout: int = 180
+    # Send-history key: add-ons sharing one see each other's sends as
+    # `previous` (e.g. never repeat a practice problem across two C949
+    # add-ons). Defaults to the add-on's own name.
+    history: str = ""
 
 
 def load_addons(path: Path = SCENARIOS_YAML) -> dict[str, AddonSpec]:
@@ -877,7 +881,8 @@ def load_addons(path: Path = SCENARIOS_YAML) -> dict[str, AddonSpec]:
             course=str(d.get("course") or "").strip().upper(),
             command=[str(x) for x in cmd],
             params=dict(d.get("params") or {}) if isinstance(d.get("params"), dict) else {},
-            timeout=timeout)
+            timeout=timeout,
+            history=str(d.get("history") or name).strip())
     return out
 
 
