@@ -23445,7 +23445,9 @@ class App:
             previous = history.addon_sends_for(hkey, sid) if sid else []
         except Exception:
             previous = []
-        self._append_log(f"🧩 {spec.title}: preparing for {who}…")
+        self._append_log(f"🧩 {spec.title}: preparing for {who}… (usually "
+                         f"under a minute; gives up after {spec.timeout} s)")
+        t0 = time.time()
         box: dict = {}
         th = threading.Thread(
             target=lambda: box.update(res=course_addons.run(spec, student_ctx, previous)),
@@ -23455,15 +23457,16 @@ class App:
         th.join(1)
         res = box.get("res") or {"ok": False, "error": "didn't finish in time"}
         res["_history_key"] = hkey
+        took = f" ({time.time() - t0:.0f} s)"
         if res.get("ok"):
-            self._append_log(f"🧩 {who}: {res.get('summary') or 'ready'}"
+            self._append_log(f"🧩 {who}: {res.get('summary') or 'ready'}{took}"
                              + (f" — {len(res.get('attachments') or [])} attachment(s)"
                                 if res.get("attachments") else ""), success=True)
             return res
         why = res.get("skip") or res.get("error") or "no result"
         skipped = bool(res.get("skip"))
         self._append_log(f"🧩 {spec.title}: {'skipped' if skipped else 'failed for'} "
-                         f"{who} — {why}", error=not skipped)
+                         f"{who} — {why}{took}", error=not skipped)
         if interactive:
             (messagebox.showinfo if skipped else messagebox.showerror)(
                 "Course add-on", f"{spec.title}\n\n{who}: {why}\n\nNo email sent.")
