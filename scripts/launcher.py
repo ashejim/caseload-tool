@@ -12048,8 +12048,19 @@ class App:
             return
         self._append_log(f"Refreshing {course} assessments for one student "
                          "(from the Learner360 panel)…")
+        def _done():
+            # Recompute the viewer's columns / student info from the fresh
+            # record (else they show the old one until the next reload).
+            try:
+                self._apply_derived_columns_to_rows()
+                self._refresh_caseload_panel()
+            except Exception:
+                pass
+            self._push_overlay_snapshot()
+            self._append_log(f"  ↳ {course} assessments refreshed for that "
+                             "student.", success=True)
         if not self._start_course_assess(course, targets=[t], full=True,
-                                         on_finish=self._push_overlay_snapshot):
+                                         on_finish=_done):
             self._append_log("  …another assessment import is running — try "
                              "again when it finishes.")
 
@@ -14958,8 +14969,12 @@ class App:
         if tries == 0:
             try:
                 r = history.upsert_l360_cohort(course, res.get("rows") or [])
+                mine = [str(r.get("StudentID") or "").strip()
+                        for r in (self._caseload_rows or [])
+                        if self._norm_course_code(r.get("CourseCode") or "") == course]
                 t = history.course_watch_targets(course,
-                                                 cap=self._COURSE_WATCH_CAP)
+                                                 cap=self._COURSE_WATCH_CAP,
+                                                 mine=mine)
             except Exception as e:
                 self._append_log(f"  Course watch {course}: {e}", error=True)
                 self._cw_advance()

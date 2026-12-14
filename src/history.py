@@ -2102,13 +2102,18 @@ def mark_course_watch(*, db_path=HISTORY_DB,
 
 def course_watch_targets(course: str, *, cap: int = 100,
                          stale_days: int = 7, db_path=HISTORY_DB,
-                         today: Optional[datetime] = None) -> dict:
+                         today: Optional[datetime] = None,
+                         mine=None, unscheduled_days: int = 3) -> dict:
     """Who the daily course watch refreshes for ``course`` — current students
     plus those departed in the last 3 days, as [(wgu_id, student_id, pidm)]:
       near   — likely to finish soon: an assessment attempt scheduled in the
                last 7 days / next day with no result, a pending approval, or
                a performance-assessment submission in the last 14 days
-               (refreshed EVERY day, uncapped)
+               (refreshed EVERY day, uncapped); also ``mine`` (the user's
+               own caseload student ids — the ones they act on) every day,
+               and an attempt with NO result and NO scheduled date (WGU
+               often leaves the date blank) once stored ``unscheduled_days``
+               ago — else its result could wait for the stale queue
       new    — no assessment data stored yet
       stale  — stored more than ``stale_days`` ago, oldest first
     ``new`` + ``stale`` are capped at ``cap`` so a day's run stays short.
@@ -2121,6 +2126,9 @@ def course_watch_targets(course: str, *, cap: int = 100,
     c = str(course or "").strip().upper()
     gone_cut = (now - timedelta(days=3)).isoformat(timespec="seconds")
     stale_cut = (now - timedelta(days=stale_days)).isoformat(timespec="seconds")
+    unsched_cut = (now - timedelta(days=unscheduled_days)).isoformat(
+        timespec="seconds")
+    mine = {str(x).lstrip("0") for x in (mine or []) if str(x).strip()}
     conn = _connect(db_path)
     try:
         coh = [dict(r) for r in conn.execute(
@@ -2151,7 +2159,7 @@ def course_watch_targets(course: str, *, cap: int = 100,
             a = json.loads(got[0] or "{}") or {}
         except ValueError:
             a = {}
-        soon = False
+        soon = str(sid).lstrip("0") in mine
         for kind in a.values():
             if not isinstance(kind, dict):
                 continue            # e.g. the approval check's "_checked_at"
@@ -2161,6 +2169,8 @@ def course_watch_targets(course: str, *, cap: int = 100,
                 sch = str(at.get("scheduled") or "")[:10]
                 if (sch and lo <= sch <= hi) or at.get("pending"):
                     soon = True
+                elif not sch and (got[1] or "") < unsched_cut:
+                    soon = True     # taken? no date to tell — re-check
         if soon or sid in submitted:
             near.append(t)
         elif (got[1] or "") < stale_cut:

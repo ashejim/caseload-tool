@@ -157,6 +157,32 @@ def test_cohort_upsert_keeps_departed_and_watch_targets():
         os.remove(path)
 
 
+def test_watch_rechecks_undated_attempts_and_my_caseload():
+    """An attempt with no result and NO scheduled date (WGU often leaves it
+    blank) is re-checked once stored 3+ days ago — else a taken OA waits for
+    the stale queue; the user's own caseload is refreshed every day."""
+    from datetime import datetime as dt
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        row = lambda sid: {"student_id": sid, "wgu_id": "u" + sid, "pidm": "p" + sid}
+        history.upsert_l360_cohort("C949", [row(s) for s in "5678"],
+                                   db_path=path, now=dt(2026, 12, 1))
+        undated = {"oa": {"attempts": [{"n": 1, "scheduled": "", "result": ""}]}}
+        history.persist_course_assess("C949", {"5": {"pidm": "p5", "assessments": undated}},
+                                      db_path=path, now=dt(2026, 12, 10))
+        history.persist_course_assess("C949", {"6": {"pidm": "p6", "assessments": undated},
+                                               "7": {"pidm": "p7", "assessments": {}},
+                                               "8": {"pidm": "p8", "assessments": {}}},
+                                      db_path=path, now=dt(2026, 12, 13))
+        t = history.course_watch_targets("C949", db_path=path,
+                                         today=dt(2026, 12, 14, 9), mine=["0007"])
+        assert sorted(x[1] for x in t["near"]) == ["5", "7"]   # 6: stored 1 day ago
+        assert t["new"] == [] and t["stale"] == []
+    finally:
+        os.remove(path)
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
