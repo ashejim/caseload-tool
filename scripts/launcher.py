@@ -9369,6 +9369,13 @@ class CaseloadPanel:
         rows = self._source_rows()
         if not rows:
             self.tree.delete(*self.tree.get_children())
+            # Reset displaycolumns BEFORE dropping the columns — a stale
+            # displaycolumns list makes `columns=()` raise (e.g. opening
+            # 💬 Texts before any texts were read: an empty list).
+            try:
+                self.tree.configure(displaycolumns="#all")
+            except Exception:
+                pass
             self.tree["columns"] = ()
             self.empty_lbl.grid(row=0, column=0, sticky="nsew",
                                 padx=20, pady=20)
