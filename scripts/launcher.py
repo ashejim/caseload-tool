@@ -17545,18 +17545,35 @@ class App:
         # branch and swap in that branch's channels as the effective scenario.
         # Everything below (prompts, note edits, email, text, filing) then runs
         # against the resolved branch unchanged.
+        synthetic_row = None      # off-caseload / cohort student's built row
         if branched:
             # Identify the student's caseload row to route on: from the panel
             # row (prenav id), a Find-first pick (name), or — for a fire against
             # the already-open record — the active student's context.
             row = self._row_for_student(prenav_student_id, chosen_name)
+            ctx = None
             if row is None and not prenav_student_id and not chosen_name:
                 try:
-                    ctx = self._get_student_context_blocking()
+                    ctx = (self._offcaseload_open_context()
+                           or self._get_student_context_blocking())
                 except Exception:
                     ctx = None
                 if ctx and ctx.get("student_id"):
                     row = self._row_for_student(ctx.get("student_id", ""), "")
+            if row is None:
+                # Not on the caseload (off-caseload / cohort student open on
+                # their record): build their row from the stored assessment
+                # record so a course action can still route them.
+                sid0 = (prenav_student_id or (ctx or {}).get("student_id") or "")
+                row = self._synthetic_row(
+                    sid0, chosen_name or (ctx or {}).get("full_name", ""),
+                    scenario, (ctx or {}).get("course_code", ""))
+                if row is not None:
+                    synthetic_row = row
+                    self._append_log(
+                        f"  ↳ {row.get('Name') or 'student'} isn't on your "
+                        f"caseload — routing from their stored "
+                        f"{row['CourseCode']} record.")
             if row is None:
                 # Don't guess — routing an unknown student to the catch-all could
                 # file the wrong content. Require an identifiable student.
@@ -17566,7 +17583,8 @@ class App:
                     "(right-click), use Find first, or open the student's "
                     "record first.", error=True)
                 return
-            if self._row_matches_scenario_course(scenario, row):
+            if self._row_matches_scenario_course(scenario, row) \
+                    and not row.get("_synthetic"):
                 self._refresh_positions([row], f"routing {scenario.name!r}")
             branch, _bidx = self._match_branch(scenario, row)
             who = chosen_name or self._row_name_and_query(row)[0] or "this student"
@@ -17869,6 +17887,27 @@ class App:
             user_info = outlook_email.get_user_info()
             who = (chosen_name or student_ctx.get("full_name", "")
                    or "this student")
+            # Score / tier variables ({{oa1_score}}, {{oa2_tier}}…) from the
+            # row this student was routed on (the scraped profile has none).
+            _srow = synthetic_row or (
+                self._row_for_student(student_ctx.get("student_id", ""), "")
+                if student_ctx.get("student_id") else None)
+            if _srow:
+                student_ctx = {**assessment_vars(_srow), **{
+                    k: v for k, v in student_ctx.items() if v not in ("", None)}}
+            # Course add-on: prepare it NOW so the review shows the real
+            # email + attachments; the send reuses it.
+            _addon_row = {}
+            if getattr(scenario.email, "addon", ""):
+                _res = self._run_email_addon(scenario.email.addon, student_ctx,
+                                             interactive=True)
+                if _res is None:
+                    return
+                self.__dict__.setdefault("_addon_prepared", {})[(
+                    scenario.email.addon,
+                    str(student_ctx.get("student_id") or "").strip().lstrip("0"))] = _res
+                student_ctx = {**student_ctx, **(_res.get("variables") or {})}
+                _addon_row = {"_addon_res": _res}
 
             # Off-caseload without the deferred 'Get info' fetch → we have no
             # ACI (or PM/course) to attach. Warn LOUDLY rather than silently
@@ -17914,8 +17953,8 @@ class App:
 
             def _render(scn: ScenarioConfig) -> list[dict]:
                 return [self._build_email_preview_data(
-                    scn, {}, prompt_vars, user_info, ctx_override=student_ctx,
-                    extra_cc=extra_cc)]
+                    scn, _addon_row, prompt_vars, user_info,
+                    ctx_override=student_ctx, extra_cc=extra_cc)]
 
             # Allow "email no one" only when there's a note to still file —
             # then deselecting the email skips just the send, not the note.
@@ -20950,6 +20989,52 @@ class App:
         name = str(row.get("Name", "")).strip()
         sid = str(row.get("StudentID", "") or row.get("Student ID", "")).strip()
         return name, (sid or name)
+
+    def _synthetic_row(self, sid: str, name: str, scenario,
+                       course_hint: str = "") -> "Optional[dict]":
+        """A caseload-style row for a student NOT on the caseload (off-caseload
+        / cohort), from their stored assessment record — enough for a course
+        action to route them (OA Stage, Prep / Path Segment, OA2 Tier…) and
+        for the score variables. The course is the one the action names, else
+        ``course_hint``. Their record is re-checked first. None if unknown."""
+        from src import assess_summary, prep_segments
+        sid = str(sid or "").strip()
+        if not sid:
+            return None
+        want = set()
+        conds = list(getattr(getattr(scenario, "batch", None), "filters", None) or [])
+        for b in getattr(scenario, "branches", None) or []:
+            conds += list(b.conditions or [])
+        for c in conds:
+            if str(c.get("column", "")).replace(" ", "").lower() == "coursecode" \
+                    and str(c.get("op", "")) in ("is", "is any of"):
+                want.update(v.strip().upper() for v in str(c.get("value", "")).split(",")
+                            if v.strip())
+        course = (next(iter(want)) if len(want) == 1
+                  else self._norm_course_code(course_hint or ""))
+        if not course or not prep_segments.rules_for(course):
+            return None
+        row = {"StudentID": sid, "Name": name or "", "CourseCode": course,
+               "_synthetic": True}
+        self._refresh_positions([row], "routing")     # fresh record first
+        try:
+            a = ((assess_summary.load([sid], only=[sid]).get("assess") or {})
+                 .get(sid.lstrip("0")) or {}).get(course)
+        except Exception:
+            a = None
+        if not a:
+            return None
+        try:
+            fields = success_path_store.get_fields(sid, course)
+        except Exception:
+            fields = {}
+        self._apply_assess_columns(row, a, course=course, fields=fields)
+        self._apply_path_segment(row, course, fields)
+        try:
+            self._inject_success_path_columns([row])
+        except Exception:
+            pass
+        return row
 
     def _row_for_student(self, sid: str = "", name: str = "") -> "Optional[dict]":
         """Find a cached caseload row by Student ID (preferred) or exact name.

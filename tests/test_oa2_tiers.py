@@ -129,6 +129,40 @@ def test_branch_with_nobody_ready_moves_on_but_cancel_stops():
     assert app._run_branch_group(eff, [{"Name": "A"}], "batch") is False
 
 
+def test_off_caseload_student_gets_a_routable_row():
+    """An off-caseload / cohort student has no caseload row; a course action
+    builds one from their stored assessment record so it can route them
+    (OA Stage, OA2 Tier) and fill {{oa1_score}}."""
+    from scripts import launcher
+    from src import assess_summary, success_path, scenarios as sc
+    from src.ui_common import assessment_vars
+    a = _a(61, ["Approaching", "Competent", "Approaching"], 6, retake=True)
+    a["oa"]["sittings"][0]["score"] = 61
+    saved = (assess_summary.load, success_path.get_fields)
+    assess_summary.load = lambda ids, only=None: {"assess": {"12000001": {"C949": a}}}
+    success_path.get_fields = lambda sid, course: {}
+    try:
+        app = object.__new__(launcher.App)
+        app._refresh_positions = lambda rows, what="": None
+        app._inject_success_path_columns = lambda rows: None
+        app.success_paths = {}
+        plan = sc.ScenarioConfig(name="C949 2nd-attempt plan", hotkey="",
+                                 close_tab_after=False, branches=[sc.BranchConfig(
+                                     title="Tier C", conditions=[
+                                         {"column": "Course Code", "op": "is", "value": "C949"},
+                                         {"column": "OA2 Tier", "op": "is", "value": "C"}])])
+        row = app._synthetic_row("012000001", "Ann Lee", plan)
+        assert row["CourseCode"] == "C949" and row["OAStage"] == 1
+        assert row["OA2Tier"] == "C" and assessment_vars(row)["oa1_score"] == "61%"
+        branch, _i = app._match_branch(plan, row)
+        assert branch is not None and branch.title == "Tier C"
+        none = sc.ScenarioConfig(name="flup", hotkey="", close_tab_after=False,
+                                 notes=[])
+        assert app._synthetic_row("012000001", "Ann", none) is None   # no course
+    finally:
+        assess_summary.load, success_path.get_fields = saved
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
